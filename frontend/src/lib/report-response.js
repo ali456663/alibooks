@@ -17,6 +17,10 @@ const contracts = {
     rows: ["assets", "liabilitiesAndEquity"],
     rowAmounts: ["amountMinor"]
   },
+  vatMinor: {
+    amounts: ["salesBase25Minor", "outputVat25Minor", "salesBase12Minor", "outputVat12Minor", "salesBase6Minor", "outputVat6Minor", "outputVatMinor", "inputVatMinor", "vatToPayMinor"],
+    rows: []
+  },
   trialMinor: {
     amounts: ["openingDebitTotalMinor", "openingCreditTotalMinor", "periodDebitTotalMinor", "periodCreditTotalMinor", "closingDebitTotalMinor", "closingCreditTotalMinor", "differenceMinor"],
     rows: ["lines"],
@@ -46,6 +50,12 @@ export async function readReportResponse(response, kind, fallback) {
   if (kind === "balanceMinor") {
     if (!validMinorBalance(data)) throw new Error(fallback);
     return withKronorFields(data, contract, { totalAssetsMinor: "totalAssets", totalLiabilitiesAndEquityMinor: "totalLiabilitiesAndEquity", differenceMinor: "difference" });
+  }
+  if (kind === "vatMinor") {
+    if (!validMinorVat(data)) throw new Error(fallback);
+    const result = { ...data };
+    for (const field of contract.amounts) result[field.replace("Minor", "")] = data[field] / 100;
+    return result;
   }
   return data;
 }
@@ -99,4 +109,11 @@ function validMinorTrial(data) {
     if (total !== BigInt(data[field.replace("Minor", "TotalMinor")])) return false;
   }
   return BigInt(data.closingDebitTotalMinor) - BigInt(data.closingCreditTotalMinor) === BigInt(data.differenceMinor);
+}
+
+function validMinorVat(data) {
+  if (data.currencyCode !== "SEK" || data.minorUnitExponent !== 2 || typeof data.settled !== "boolean") return false;
+  const output = BigInt(data.outputVat25Minor) + BigInt(data.outputVat12Minor) + BigInt(data.outputVat6Minor);
+  return output === BigInt(data.outputVatMinor)
+    && output - BigInt(data.inputVatMinor) === BigInt(data.vatToPayMinor);
 }

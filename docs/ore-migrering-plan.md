@@ -18,7 +18,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | Steg | Innehall | Klart nar |
 | --- | --- | --- |
 | 1a | Frontend laser resultat- och balansrapport fran `/v2/...` och visar oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
-| 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok visas fran `/v2/...`. | Inga skarmar laser journalbelopp i hela kronor. |
+| 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok raknar och visar exakta oren. | Klart pa branch `feat/ore-steg1b-moms-grundbok`. |
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Testdata med oren ger exakta summor i alla rapporter och exporter. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | En verifikation med oren kan sparas, balanseras och lasas efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Varje flode bokfor oren exakt; `WholeKronaMath.exactRatio` behovs inte langre. |
@@ -44,3 +44,21 @@ stoppa de rapporter som annu raknar i hela kronor.
   endast visar eller jamfor belopp.
 - Rapportsidan visar resultat- och balansrapport med `formatMinorAmount`,
   och CSV-exporten anvander `/v2/.../export`.
+
+## Steg 1b: vad som andrats
+
+- `frontend/src/lib/report-response.js` validerar `vatMinor`: valuta SEK,
+  exponent 2, att utgaende moms ar summan av 25, 12 och 6 procent och att
+  moms att betala ar utgaende minus ingaende moms.
+- Momsrapporten laddas fran `/v2/vat-report` och visas med oren.
+- `frontend/src/lib/journal-money.js` kontrollerar journalraderna nar de
+  laddas. `debitMinor`/`creditMinor` ar det som galler; `debit`/`credit` i
+  kronor harleds fran dem. En rad med saknade, negativa, dubbelsidiga eller
+  motsagande belopp stoppar grundboken i stallet for att visas.
+- Alla summeringar av journalbelopp i frontend gar via `addMoney`, som raknar
+  i hela oren. Darfor haller jamforelser som `debet === kredit` aven nar
+  beloppen har oren. Grundbok, huvudbok, momsavstamning och kontroller visar
+  beloppen med oren.
+- Backend: `GET /journal-entries` laddar verifikatets underlag i samma fraga.
+  Tidigare gav listan 500 sa snart ett manuellt verifikat hade underlag,
+  eftersom underlaget laddades lat efter att transaktionen stangts.

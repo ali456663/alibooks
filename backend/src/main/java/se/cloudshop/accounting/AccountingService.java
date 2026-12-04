@@ -713,7 +713,7 @@ public class AccountingService {
   }
 
   public List<JournalEntry> findAllEntries() {
-    return journalEntryRepository.findAll();
+    return journalEntryRepository.findAllWithEvidence();
   }
 
   public List<JournalEntry> createManualEntry(CreateManualJournalEntryRequest request) {

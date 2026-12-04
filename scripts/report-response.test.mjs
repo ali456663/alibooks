@@ -240,3 +240,32 @@ balanceCorruptions.forEach((corrupt, index) => test(`minor balance rejects contr
   corrupt(report);
   await assert.rejects(readReportResponse(reply(report), "balanceMinor", fallback), { message: fallback });
 }));
+
+function minorVat() {
+  return {
+    periodFrom: "2026-01-01", periodTo: "2026-03-31", currencyCode: "SEK", minorUnitExponent: 2,
+    salesBase25Minor: 100_050, outputVat25Minor: 25_013, salesBase12Minor: 10_000, outputVat12Minor: 1_200,
+    salesBase6Minor: 0, outputVat6Minor: 0, outputVatMinor: 26_213, inputVatMinor: 5_001,
+    vatToPayMinor: 21_212, settled: false
+  };
+}
+
+test("minor VAT keeps exact ore and adds kronor fields", async () => {
+  const report = await readReportResponse(reply(minorVat()), "vatMinor", fallback);
+  assert.equal(report.vatToPayMinor, 21_212);
+  assert.equal(report.vatToPay, 212.12);
+  assert.equal(report.outputVat25, 250.13);
+  assert.equal(formatMinorAmount(report.inputVatMinor, "sv").replace(/\s/g, " "), "50,01 SEK");
+});
+
+for (const [name, change] of [
+  ["output total", { outputVatMinor: 26_214 }],
+  ["payable", { vatToPayMinor: 21_213 }],
+  ["currency", { currencyCode: "EUR" }],
+  ["settled flag", { settled: "no" }],
+  ["fractional ore", { inputVatMinor: 5_001.5 }]
+]) {
+  test(`minor VAT rejects inconsistent ${name}`, async () => {
+    await assert.rejects(readReportResponse(reply({ ...minorVat(), ...change }), "vatMinor", fallback), { message: fallback });
+  });
+}
