@@ -48,7 +48,7 @@ class BalanceMinorIT {
     SettingsService settingsService = mock(SettingsService.class);
     settings = AppSettings.defaults();
     when(settingsService.getSettings()).thenReturn(settings);
-    service = new BalanceMinorService(new TrialBalanceMinorService(jdbc), settingsService, jdbc);
+    service = new BalanceMinorService(new TrialBalanceMinorService(jdbc), settingsService);
   }
 
   @AfterAll
@@ -117,6 +117,44 @@ class BalanceMinorIT {
     row("M-1", "2019", JULY, 0, 1_000, "Annual result 2026");
     assertThat(service.create(JULY).liabilitiesAndEquity())
         .extracting(BalanceMinorReport.Line::amountMinor).containsExactly(1_000L, 125_050L);
+  }
+
+  @Test
+  void keepsUnclosedPriorYearResultWhenCurrentYearIsClosed() {
+    settings.setCompanyType("LIMITED_COMPANY");
+    row("F-0", "1930", LocalDate.of(2025, 6, 10), 50_025, 0, "Sale 2025");
+    row("F-0", "3041", LocalDate.of(2025, 6, 10), 0, 50_025, "Sale 2025");
+    row("F-1", "1930", JULY, 125_050, 0, "Sale");
+    row("F-1", "3041", JULY, 0, 125_050, "Sale");
+    row("BR-1", "8999", LocalDate.of(2026, 12, 31), 125_050, 0, "Annual result 2026");
+    row("BR-1", "2099", LocalDate.of(2026, 12, 31), 0, 125_050, "Annual result 2026");
+
+    BalanceMinorReport report = service.create(LocalDate.of(2026, 12, 31));
+    assertThat(report.totalAssetsMinor()).isEqualTo(175_075);
+    assertThat(report.differenceMinor()).isZero();
+    assertThat(report.liabilitiesAndEquity()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("2098");
+      assertThat(line.amountMinor()).isEqualTo(50_025);
+    });
+  }
+
+  @Test
+  void yearResultCoversOnlyCurrentYear() {
+    row("F-0", "1930", LocalDate.of(2025, 6, 10), 50_025, 0, "Sale 2025");
+    row("F-0", "3041", LocalDate.of(2025, 6, 10), 0, 50_025, "Sale 2025");
+    row("F-1", "1930", JULY, 125_050, 0, "Sale");
+    row("F-1", "3041", JULY, 0, 125_050, "Sale");
+
+    BalanceMinorReport report = service.create(JULY);
+    assertThat(report.differenceMinor()).isZero();
+    assertThat(report.liabilitiesAndEquity()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("2019");
+      assertThat(line.amountMinor()).isEqualTo(125_050);
+    });
+    assertThat(report.liabilitiesAndEquity()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("2010");
+      assertThat(line.amountMinor()).isEqualTo(50_025);
+    });
   }
 
   @Test

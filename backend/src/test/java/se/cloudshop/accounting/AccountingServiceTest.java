@@ -1494,6 +1494,56 @@ class AccountingServiceTest {
   }
 
   @Test
+  void balanceReportKeepsUnclosedPriorYearResultWhenCurrentYearIsClosed() {
+    Account bank = new Account("1930", "Bank");
+    Account sales = new Account("3041", "Sales");
+    Account yearEnd = new Account("8999", "Annual result");
+    Account resultAccount = new Account("2019", "Annual result");
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        new JournalEntry(null, bank, "B-1", 500, 0, "Payment 2025", LocalDate.of(2025, 6, 10)),
+        new JournalEntry(null, sales, "F-1", 0, 500, "Sale 2025", LocalDate.of(2025, 6, 10)),
+        new JournalEntry(null, bank, "B-2", 1000, 0, "Payment 2026", LocalDate.of(2026, 7, 10)),
+        new JournalEntry(null, sales, "F-2", 0, 1000, "Sale 2026", LocalDate.of(2026, 7, 10)),
+        new JournalEntry(null, yearEnd, "BR-1", 1000, 0, "Annual result 2026", LocalDate.of(2026, 12, 31)),
+        new JournalEntry(null, resultAccount, "BR-1", 0, 1000, "Annual result 2026", LocalDate.of(2026, 12, 31))
+    ));
+
+    BalanceReport report = accountingService.createBalanceReport(LocalDate.of(2026, 12, 31));
+
+    assertThat(report.totalAssets()).isEqualTo(1500);
+    assertThat(report.totalLiabilitiesAndEquity()).isEqualTo(1500);
+    assertThat(report.difference()).isZero();
+    assertThat(report.liabilitiesAndEquity()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("2010");
+      assertThat(line.amount()).isEqualTo(500);
+    });
+  }
+
+  @Test
+  void balanceReportYearResultCoversOnlyCurrentYear() {
+    Account bank = new Account("1930", "Bank");
+    Account sales = new Account("3041", "Sales");
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        new JournalEntry(null, bank, "B-1", 500, 0, "Payment 2025", LocalDate.of(2025, 6, 10)),
+        new JournalEntry(null, sales, "F-1", 0, 500, "Sale 2025", LocalDate.of(2025, 6, 10)),
+        new JournalEntry(null, bank, "B-2", 1000, 0, "Payment 2026", LocalDate.of(2026, 7, 10)),
+        new JournalEntry(null, sales, "F-2", 0, 1000, "Sale 2026", LocalDate.of(2026, 7, 10))
+    ));
+
+    BalanceReport report = accountingService.createBalanceReport(LocalDate.of(2026, 7, 31));
+
+    assertThat(report.difference()).isZero();
+    assertThat(report.liabilitiesAndEquity()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("2019");
+      assertThat(line.amount()).isEqualTo(1000);
+    });
+    assertThat(report.liabilitiesAndEquity()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("2010");
+      assertThat(line.amount()).isEqualTo(500);
+    });
+  }
+
+  @Test
   void manualVoucherWithAnnualResultDescriptionDoesNotSuppressProfit() {
     Account bank = new Account("1930", "Bank");
     Account sales = new Account("3041", "Sales");

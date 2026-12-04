@@ -1525,14 +1525,19 @@ public class AccountingService {
         .toList();
     List<ReportLine> assets = reportLines(entries, "1", false);
     List<ReportLine> liabilitiesAndEquity = reportLines(entries, "2", true);
-    ProfitAndLossReport profitAndLossReport = createProfitAndLossReport(null, asOfDate);
-    int result = profitAndLossReport.result();
+    int year = asOfDate == null ? LocalDate.now().getYear() : asOfDate.getYear();
+    LocalDate yearStart = LocalDate.of(year, 1, 1);
+    // Booked annual result vouchers (8999) net closed years to zero, so these
+    // results are only the parts that have not been moved to equity yet.
+    int unclosedPriorYearsResult = createProfitAndLossReport(null, yearStart.minusDays(1)).result();
+    int result = createProfitAndLossReport(yearStart, asOfDate).result();
 
     liabilitiesAndEquity = new java.util.ArrayList<>(liabilitiesAndEquity);
-    ReportLine yearResultLine = yearResultLine(result);
-    int year = asOfDate == null ? LocalDate.now().getYear() : asOfDate.getYear();
-    if (!hasAnnualResultVoucher(year, yearResultLine.accountNumber(), asOfDate)) {
-      liabilitiesAndEquity.add(yearResultLine);
+    if (unclosedPriorYearsResult != 0) {
+      liabilitiesAndEquity.add(unclosedPriorYearsResultLine(unclosedPriorYearsResult));
+    }
+    if (result != 0) {
+      liabilitiesAndEquity.add(yearResultLine(result));
     }
 
     int totalAssets = reportAmount(assets.stream().mapToLong(ReportLine::amount).sum());
@@ -3191,6 +3196,12 @@ public class AccountingService {
     }
 
     return new ReportLine("2019", "Arets resultat", result);
+  }
+
+  private ReportLine unclosedPriorYearsResultLine(int result) {
+    String companyType = settingsService.getSettings().getCompanyType();
+    String accountNumber = "LIMITED_COMPANY".equals(companyType) ? "2098" : "2010";
+    return new ReportLine(accountNumber, BalanceMinorService.UNCLOSED_PRIOR_YEARS_LABEL, result);
   }
 
   private boolean isProfitAndLossExpenseAccount(String accountNumber) {
