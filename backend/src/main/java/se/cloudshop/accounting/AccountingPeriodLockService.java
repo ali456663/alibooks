@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import se.cloudshop.money.ReportMoney;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -166,8 +167,8 @@ public class AccountingPeriodLockService {
     if (vatProofIncompleteCount > 0) {
       blockers.add(vatProofIncompleteCount + " momsdeklarerade perioder saknar komplett beviskedja.");
     }
-    if (journalIntegrityReport.difference() != 0) {
-      blockers.add("Bokforingskedjans integritetskontroll har differens " + journalIntegrityReport.difference() + " SEK.");
+    if (journalIntegrityReport.difference().signum() != 0) {
+      blockers.add("Bokforingskedjans integritetskontroll har differens " + ReportMoney.text(journalIntegrityReport.difference()) + " SEK.");
     }
     if (journalIntegrityReport.missingEvidenceCount() > 0) {
       blockers.add(journalIntegrityReport.missingEvidenceCount() + " bokforingsrader saknar tydlig kallkoppling i integritetskedjan.");

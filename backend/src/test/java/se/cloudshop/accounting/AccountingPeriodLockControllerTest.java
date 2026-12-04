@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -82,7 +83,7 @@ class AccountingPeriodLockControllerTest {
         0,
         0,
         0,
-        0,
+        BigDecimal.valueOf(0),
         0,
         0,
         0,

@@ -19393,7 +19393,7 @@ function App() {
         : "info",
       title: language === "sv" ? "Beviskedja" : "Evidence chain",
       detail: journalIntegrityReport
-        ? `${language === "sv" ? "Differens" : "Difference"} ${journalIntegrityReport.difference || 0} SEK, ${journalIntegrityReport.missingEvidenceCount || 0} ${language === "sv" ? "rader utan tydlig kallkoppling" : "rows without clear source link"}, ${shortIntegrityHash(journalIntegrityReport.periodFingerprint)}`
+        ? `${language === "sv" ? "Differens" : "Difference"} ${formatKronor(journalIntegrityReport.difference, language)}, ${journalIntegrityReport.missingEvidenceCount || 0} ${language === "sv" ? "rader utan tydlig kallkoppling" : "rows without clear source link"}, ${shortIntegrityHash(journalIntegrityReport.periodFingerprint)}`
         : (language === "sv" ? "Ladda bokforingskedjans integritetskontroll." : "Load the journal integrity control."),
       exportLabel: language === "sv" ? "Bokforingskedja CSV" : "Journal integrity CSV",
       action: () => {
@@ -38772,7 +38772,7 @@ function App() {
                 </article>
                 <article>
                   <span>{language === "sv" ? "Differens" : "Difference"}</span>
-                  <strong>{journalIntegrityReport.difference || 0} SEK</strong>
+                  <strong>{formatKronor(journalIntegrityReport.difference, language)}</strong>
                 </article>
                 <article>
                   <span>{language === "sv" ? "Underlagsvarningar" : "Evidence warnings"}</span>

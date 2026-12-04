@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -194,9 +195,9 @@ class AccountingPeriodLockServiceTest {
         Instant.EPOCH,
         0,
         0,
-        0,
-        0,
-        0,
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
         0,
         "",
         "",
@@ -426,9 +427,9 @@ class AccountingPeriodLockServiceTest {
         Instant.EPOCH,
         2,
         1,
-        100,
-        90,
-        10,
+        BigDecimal.valueOf(100),
+        BigDecimal.valueOf(90),
+        BigDecimal.valueOf(10),
         1,
         "B".repeat(64),
         "C".repeat(64),
@@ -439,7 +440,7 @@ class AccountingPeriodLockServiceTest {
     PeriodCloseCheckResult result = periodLockService.checkPeriod(lockDate);
 
     assertThat(result.readyToLock()).isFalse();
-    assertThat(result.journalIntegrityDifference()).isEqualTo(10);
+    assertThat(result.journalIntegrityDifference()).isEqualByComparingTo("10");
     assertThat(result.journalIntegrityMissingEvidenceCount()).isEqualTo(1);
     assertThat(result.blockers())
         .anyMatch(blocker -> blocker.contains("integritetskontroll har differens"))
@@ -470,9 +471,9 @@ class AccountingPeriodLockServiceTest {
         2,
         1,
         List.of(
-            new AccountSignControlLine("1930", "Foretagskonto", "debit", -500, "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
-            new AccountSignControlLine("2710", "Personalskatt", "credit", -500, "critical", "critical", true, "2710 Personalskatt har ovantat minussaldo -500 SEK."),
-            new AccountSignControlLine("1580", "Stripe-fordran", "debit", -100, "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
+            new AccountSignControlLine("1930", "Foretagskonto", "debit", BigDecimal.valueOf(-500), "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
+            new AccountSignControlLine("2710", "Personalskatt", "credit", BigDecimal.valueOf(-500), "critical", "critical", true, "2710 Personalskatt har ovantat minussaldo -500 SEK."),
+            new AccountSignControlLine("1580", "Stripe-fordran", "debit", BigDecimal.valueOf(-100), "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
         )
     ));
 

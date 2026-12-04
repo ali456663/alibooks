@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -361,9 +362,9 @@ class AccountingExportControllerTest {
         1,
         3,
         3,
-        1250,
-        1250,
-        0,
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0),
         0,
         0,
         0,
@@ -433,8 +434,8 @@ class AccountingExportControllerTest {
         1,
         1,
         List.of(
-            new AccountSignControlLine("1930", "Foretagskonto", "debit", -500, "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
-            new AccountSignControlLine("1580", "Stripe-fordran", "debit", -100, "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
+            new AccountSignControlLine("1930", "Foretagskonto", "debit", BigDecimal.valueOf(-500), "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
+            new AccountSignControlLine("1580", "Stripe-fordran", "debit", BigDecimal.valueOf(-100), "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
         )
     );
     when(accountingService.createAccountSignControlReport(from, to)).thenReturn(report);
@@ -478,8 +479,8 @@ class AccountingExportControllerTest {
         1,
         1,
         List.of(
-            new VoucherControlIssue("critical", "unbalanced_voucher", "M-1", "M", null, 1, LocalDate.of(2026, 7, 10), 100, 0, "Voucher does not balance."),
-            new VoucherControlIssue("warning", "evidence_missing_receipt_hash", "K-1", "K", null, 1, LocalDate.of(2026, 7, 11), 200, 200, "Voucher K-1 has receipt evidence without SHA-256 archive hash.")
+            new VoucherControlIssue("critical", "unbalanced_voucher", "M-1", "M", null, 1, LocalDate.of(2026, 7, 10), BigDecimal.valueOf(100), BigDecimal.valueOf(0), "Voucher does not balance."),
+            new VoucherControlIssue("warning", "evidence_missing_receipt_hash", "K-1", "K", null, 1, LocalDate.of(2026, 7, 11), BigDecimal.valueOf(200), BigDecimal.valueOf(200), "Voucher K-1 has receipt evidence without SHA-256 archive hash.")
         )
     );
     when(accountingService.createVoucherControlReport(from, to)).thenReturn(report);
@@ -514,9 +515,9 @@ class AccountingExportControllerTest {
         Instant.parse("2026-07-31T10:00:00Z"),
         2,
         1,
-        1250,
-        1250,
-        0,
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0),
         0,
         "A".repeat(64),
         "B".repeat(64),
@@ -530,8 +531,8 @@ class AccountingExportControllerTest {
                 "1930",
                 "Foretagskonto",
                 "Invoice payment",
-                1250,
-                0,
+                BigDecimal.valueOf(1250),
+                BigDecimal.valueOf(0),
                 "invoice",
                 "F-2026-0001",
                 "traceable",

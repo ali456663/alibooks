@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -24,7 +25,7 @@ public record PeriodCloseCheckResult(
     int vatProofIncompleteCount,
     int vatProofSettlementMissingCount,
     int vatProofPaymentMissingCount,
-    int journalIntegrityDifference,
+    BigDecimal journalIntegrityDifference,
     int journalIntegrityMissingEvidenceCount,
     int bankReconciliationDifference,
     int bankReconciliationCriticalIssueCount,

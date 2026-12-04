@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,7 +62,7 @@ class AccountingServiceTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"balance", "trial", "ledger", "sign", "integrity", "voucher", "sie"})
+  @ValueSource(strings = {"balance", "trial", "ledger"})
   void stopsReportsWhenAccumulatedAmountsExceedSupportedRange(String report) {
     Account bank = new Account("1930", "Bank");
     when(journalEntryRepository.findAll()).thenReturn(List.of(
@@ -73,14 +74,26 @@ class AccountingServiceTest {
         case "balance" -> accountingService.createBalanceReport();
         case "trial" -> accountingService.createTrialBalanceReport(null, null);
         case "ledger" -> accountingService.createGeneralLedgerReport(null, null, "1930");
-        case "sign" -> accountingService.createAccountSignControlReport(null, null);
-        case "integrity" -> accountingService.createJournalIntegrityReport(null, null);
-        case "voucher" -> accountingService.createVoucherControlReport(null, null);
-        case "sie" -> accountingService.createSieExportReceipt(null, null);
         default -> throw new AssertionError(report);
       }
     }).isInstanceOf(ReportAmounts.LimitExceeded.class);
     verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+  }
+
+  @Test
+  void controlReportsSumInOreBeyondTheOldWholeKronaRange() {
+    Account bank = new Account("1930", "Bank");
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        new JournalEntry(null, bank, "M-1", Integer.MAX_VALUE, 0, "Test", LocalDate.now()),
+        new JournalEntry(null, bank, "M-1", 1, 0, "Test", LocalDate.now())
+    ));
+
+    assertThat(accountingService.createJournalIntegrityReport(null, null).totalDebit())
+        .isEqualTo(new BigDecimal("2147483648.00"));
+    assertThat(accountingService.createVoucherControlReport(null, null).issues())
+        .anySatisfy(issue -> assertThat(issue.debit()).isEqualTo(new BigDecimal("2147483648.00")));
+    assertThat(accountingService.createSieExportReceipt(null, null).totalDebit())
+        .isEqualTo(new BigDecimal("2147483648.00"));
   }
 
   @Test
@@ -823,8 +836,8 @@ class AccountingServiceTest {
 
     assertThat(report.entryCount()).isEqualTo(2);
     assertThat(report.voucherCount()).isEqualTo(1);
-    assertThat(report.totalDebit()).isEqualTo(1250);
-    assertThat(report.totalCredit()).isEqualTo(1250);
+    assertThat(report.totalDebit()).isEqualTo(new BigDecimal("1250.00"));
+    assertThat(report.totalCredit()).isEqualTo(new BigDecimal("1250.00"));
     assertThat(report.difference()).isZero();
     assertThat(report.periodFingerprint()).hasSize(64).matches("[0-9A-F]+");
     assertThat(report.finalChainHash()).hasSize(64).matches("[0-9A-F]+");
@@ -859,18 +872,18 @@ class AccountingServiceTest {
         .anySatisfy(line -> {
           assertThat(line.accountNumber()).isEqualTo("1930");
           assertThat(line.status()).isEqualTo("critical");
-          assertThat(line.balance()).isEqualTo(-500);
+          assertThat(line.balance()).isEqualByComparingTo("-500");
           assertThat(line.blocking()).isTrue();
         })
         .anySatisfy(line -> {
           assertThat(line.accountNumber()).isEqualTo("2710");
           assertThat(line.status()).isEqualTo("critical");
-          assertThat(line.balance()).isEqualTo(-500);
+          assertThat(line.balance()).isEqualByComparingTo("-500");
         })
         .anySatisfy(line -> {
           assertThat(line.accountNumber()).isEqualTo("1580");
           assertThat(line.status()).isEqualTo("warning");
-          assertThat(line.balance()).isEqualTo(-100);
+          assertThat(line.balance()).isEqualByComparingTo("-100");
           assertThat(line.blocking()).isFalse();
         });
   }
@@ -896,7 +909,7 @@ class AccountingServiceTest {
         .anySatisfy(line -> {
           assertThat(line.accountNumber()).isEqualTo("1930");
           assertThat(line.status()).isEqualTo("critical");
-          assertThat(line.balance()).isEqualTo(-700);
+          assertThat(line.balance()).isEqualByComparingTo("-700");
           assertThat(line.message()).contains("ovantat minussaldo");
         });
   }
@@ -922,19 +935,39 @@ class AccountingServiceTest {
           assertThat(line.expectedNature()).isEqualTo("credit");
           assertThat(line.status()).isEqualTo("critical");
           assertThat(line.blocking()).isTrue();
-          assertThat(line.balance()).isEqualTo(-900);
+          assertThat(line.balance()).isEqualByComparingTo("-900");
         });
   }
 
   @Test
-  void accountSignControlStopsWhenMinorShadowContainsOre() {
-    JournalEntry bank = reportEntry("1930", 500, 0);
-    ReflectionTestUtils.setField(bank, "debitMinor", 50_050L);
+  void accountSignControlShowsExactOre() {
+    JournalEntry bank = reportEntry("1930", 0, 500);
+    ReflectionTestUtils.setField(bank, "creditMinor", 50_050L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(bank));
 
-    assertThatThrownBy(() -> accountingService.createAccountSignControlReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    assertThat(accountingService.createAccountSignControlReport(null, null).lines())
+        .anySatisfy(line -> {
+          assertThat(line.accountNumber()).isEqualTo("1930");
+          assertThat(line.balance()).isEqualTo(new BigDecimal("-500.50"));
+          assertThat(line.message()).contains("-500.50 SEK");
+        });
+  }
+
+  @Test
+  void accountSignControlToleratesUpToOneKronaNegative() {
+    JournalEntry bank = reportEntry("1930", 0, 1);
+    when(journalEntryRepository.findAll()).thenReturn(List.of(bank));
+    assertThat(accountingService.createAccountSignControlReport(null, null).lines())
+        .anySatisfy(line -> {
+          assertThat(line.accountNumber()).isEqualTo("1930");
+          assertThat(line.status()).isEqualTo("ok");
+        });
+    ReflectionTestUtils.setField(bank, "creditMinor", 101L);
+    assertThat(accountingService.createAccountSignControlReport(null, null).lines())
+        .anySatisfy(line -> {
+          assertThat(line.accountNumber()).isEqualTo("1930");
+          assertThat(line.status()).isEqualTo("critical");
+        });
   }
 
   @Test
@@ -1613,20 +1646,42 @@ class AccountingServiceTest {
   }
 
   @Test
-  void integrityAndSieExportsStopWhenMinorShadowContainsOre() {
+  void integrityReportAndSieExportCarryExactOre() {
     Account bank = new Account("1930", "Foretagskonto");
-    JournalEntry entry = new JournalEntry(null, bank, "B-ORE", 125, 0, "Payment", LocalDate.of(2026, 7, 10));
-    ReflectionTestUtils.setField(entry, "debitMinor", 12_550L);
-    when(journalEntryRepository.findAll()).thenReturn(List.of(entry));
+    Account sales = new Account("3041", "Forsaljning tjanster 25 procent");
+    Account vat = new Account("2611", "Utgaende moms");
+    when(accountRepository.findAll()).thenReturn(List.of(bank, sales, vat));
+    JournalEntry bankLine = new JournalEntry(null, bank, "F-1", 125, 0, "Invoice", LocalDate.of(2026, 7, 10));
+    JournalEntry salesLine = new JournalEntry(null, sales, "F-1", 0, 100, "Invoice", LocalDate.of(2026, 7, 10));
+    JournalEntry vatLine = new JournalEntry(null, vat, "F-1", 0, 25, "Invoice", LocalDate.of(2026, 7, 10));
+    ReflectionTestUtils.setField(bankLine, "debitMinor", 12_563L);
+    ReflectionTestUtils.setField(salesLine, "creditMinor", 10_050L);
+    ReflectionTestUtils.setField(vatLine, "creditMinor", 2_513L);
+    when(journalEntryRepository.findAll()).thenReturn(List.of(bankLine, salesLine, vatLine));
 
-    assertThatThrownBy(() -> accountingService.createJournalIntegrityReport(
-        LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31)))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
-    assertThatThrownBy(() -> accountingService.createSieExport(
-        LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31)))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    JournalIntegrityReport integrity = accountingService.createJournalIntegrityReport(
+        LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31));
+    assertThat(integrity.totalDebit()).isEqualTo(new BigDecimal("125.63"));
+    assertThat(integrity.totalCredit()).isEqualTo(new BigDecimal("125.63"));
+    assertThat(integrity.difference().signum()).isZero();
+    assertThat(integrity.lines()).extracting(JournalIntegrityLine::credit)
+        .contains(new BigDecimal("100.50"), new BigDecimal("25.13"));
+
+    String sie = accountingService.createSieExport(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(sie).contains("#TRANS 1930 {} 125.63 \"Invoice\"");
+    assertThat(sie).contains("#TRANS 3041 {} -100.50 \"Invoice\"");
+    assertThat(sie).contains("#TRANS 2611 {} -25.13 \"Invoice\"");
+    assertThat(sie).contains("#UB 0 1930 125.63", "#UB 0 2611 -25.13", "#RES 0 3041 -100.50");
+  }
+
+  @Test
+  void sieReceiptFingerprintKeepsItsWholeKronaFormForWholeKronor() {
+    assertThat(se.cloudshop.money.ReportMoney.text(125_000L)).isEqualTo("1250");
+    assertThat(se.cloudshop.money.ReportMoney.text(-100L)).isEqualTo("-1");
+    assertThat(se.cloudshop.money.ReportMoney.text(125_050L)).isEqualTo("1250.50");
+    assertThat(se.cloudshop.money.ReportMoney.text(-5L)).isEqualTo("-0.05");
+    assertThat(se.cloudshop.money.ReportMoney.sieAmount(-5L)).isEqualTo("-0.05");
+    assertThat(se.cloudshop.money.ReportMoney.sieAmount(125_000L)).isEqualTo("1250.00");
   }
 
   @Test
@@ -1790,8 +1845,8 @@ class AccountingServiceTest {
     assertThat(receipt.voucherCount()).isEqualTo(1);
     assertThat(receipt.entryCount()).isEqualTo(3);
     assertThat(receipt.accountCount()).isEqualTo(3);
-    assertThat(receipt.totalDebit()).isEqualTo(1250);
-    assertThat(receipt.totalCredit()).isEqualTo(1250);
+    assertThat(receipt.totalDebit()).isEqualTo(new BigDecimal("1250.00"));
+    assertThat(receipt.totalCredit()).isEqualTo(new BigDecimal("1250.00"));
     assertThat(receipt.difference()).isZero();
     assertThat(receipt.criticalIssueCount()).isZero();
     assertThat(receipt.periodFingerprint()).isNotBlank();
@@ -2164,14 +2219,22 @@ class AccountingServiceTest {
   }
 
   @Test
-  void voucherControlStopsWhenMinorShadowContainsOre() {
+  void voucherControlComparesDebitAndCreditInOre() {
     JournalEntry bank = reportEntry("1930", 1000, 0);
-    ReflectionTestUtils.setField(bank, "debitMinor", 100050L);
-    when(journalEntryRepository.findAll()).thenReturn(List.of(bank));
+    JournalEntry sales = reportEntry("3041", 0, 1000);
+    ReflectionTestUtils.setField(bank, "debitMinor", 100_050L);
+    ReflectionTestUtils.setField(sales, "creditMinor", 100_050L);
+    when(journalEntryRepository.findAll()).thenReturn(List.of(bank, sales));
+    assertThat(accountingService.createVoucherControlReport(null, null).unbalancedVoucherCount()).isZero();
 
-    assertThatThrownBy(() -> accountingService.createVoucherControlReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    ReflectionTestUtils.setField(sales, "creditMinor", 100_049L);
+    VoucherControlReport report = accountingService.createVoucherControlReport(null, null);
+    assertThat(report.unbalancedVoucherCount()).isEqualTo(1);
+    assertThat(report.issues()).anySatisfy(issue -> {
+      assertThat(issue.issueType()).isEqualTo("unbalanced_voucher");
+      assertThat(issue.debit()).isEqualTo(new BigDecimal("1000.50"));
+      assertThat(issue.credit()).isEqualTo(new BigDecimal("1000.49"));
+    });
   }
 
   @Test

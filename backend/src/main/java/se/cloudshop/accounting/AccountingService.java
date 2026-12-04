@@ -1,7 +1,9 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static se.cloudshop.accounting.ReportAmounts.reportAmount;
 
+import se.cloudshop.money.ReportMoney;
 import se.cloudshop.money.WholeKronaMath;
 
 import java.nio.charset.StandardCharsets;
@@ -1697,17 +1699,16 @@ public class AccountingService {
   private AccountSignControlLine toAccountSignControlLine(List<JournalEntry> entries, AccountSignRule rule) {
     long balanceMinor = entries.stream()
         .filter(entry -> rule.accountNumber().equals(entry.getAccountNumber()))
-        .mapToLong(entry -> accountingReportMovementMinor(
-            entry,
-            rule.creditNature(),
-            "kontoteckenkontrollens kontopost"))
+        .mapToLong(entry -> rule.creditNature()
+            ? journalMovementMinor(entry)
+            : Math.negateExact(journalMovementMinor(entry)))
         .reduce(0L, Math::addExact);
-    int balance = reportAccountingWholeKrona(balanceMinor, "kontoteckenkontrollens saldo");
-    boolean hasIssue = balance < -1;
+    BigDecimal balance = ReportMoney.kronor(balanceMinor);
+    boolean hasIssue = balanceMinor < -100L;
     String status = hasIssue ? rule.severity() : "ok";
     String expectedNature = rule.creditNature() ? "credit" : "debit";
     String message = hasIssue
-        ? rule.accountNumber() + " " + rule.accountName() + " har ovantat minussaldo " + balance + " SEK."
+        ? rule.accountNumber() + " " + rule.accountName() + " har ovantat minussaldo " + ReportMoney.text(balance) + " SEK."
         : rule.accountNumber() + " " + rule.accountName() + " har rimligt saldo for kontotypen.";
 
     return new AccountSignControlLine(
@@ -1806,8 +1807,8 @@ public class AccountingService {
     for (int index = 0; index < entries.size(); index++) {
       JournalEntry entry = entries.get(index);
       String rowHash = entry.getIntegrityHash();
-      int debit = reportAccountingWholeKrona(entry.getDebitMinorValue(), "revisionsspårets debetpost");
-      int credit = reportAccountingWholeKrona(entry.getCreditMinorValue(), "revisionsspårets kreditpost");
+      BigDecimal debit = ReportMoney.kronor(entry.getDebitMinorValue());
+      BigDecimal credit = ReportMoney.kronor(entry.getCreditMinorValue());
       String chainHash = sha256(String.join("|",
           previousChainHash,
           rowHash,
@@ -1842,8 +1843,8 @@ public class AccountingService {
 
     long totalDebitMinor = entries.stream().mapToLong(JournalEntry::getDebitMinorValue).reduce(0L, Math::addExact);
     long totalCreditMinor = entries.stream().mapToLong(JournalEntry::getCreditMinorValue).reduce(0L, Math::addExact);
-    int totalDebit = reportAccountingWholeKrona(totalDebitMinor, "revisionsspårets totaldebet");
-    int totalCredit = reportAccountingWholeKrona(totalCreditMinor, "revisionsspårets totalkredit");
+    BigDecimal totalDebit = ReportMoney.kronor(totalDebitMinor);
+    BigDecimal totalCredit = ReportMoney.kronor(totalCreditMinor);
     int missingEvidenceCount = (int) entries.stream()
         .filter(entry -> !"traceable".equals(entry.getEvidenceStatus()))
         .count();
@@ -1875,7 +1876,7 @@ public class AccountingService {
         voucherCount,
         totalDebit,
         totalCredit,
-        totalDebit - totalCredit,
+        ReportMoney.kronor(Math.subtractExact(totalDebitMinor, totalCreditMinor)),
         missingEvidenceCount,
         firstChainHash,
         finalChainHash,
@@ -1899,11 +1900,6 @@ public class AccountingService {
     if (entries.isEmpty()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "There are no journal entries to export.");
     }
-
-    entries.forEach(entry -> {
-      reportAccountingWholeKrona(entry.getDebitMinorValue(), "SIE-exportens debetpost");
-      reportAccountingWholeKrona(entry.getCreditMinorValue(), "SIE-exportens kreditpost");
-    });
 
     Map<String, List<JournalEntry>> voucherGroups = entries.stream()
         .collect(Collectors.groupingBy(
@@ -2000,14 +1996,11 @@ public class AccountingService {
           + " " + sieDate(voucherDate) + " " + sieString(voucherText));
       lines.add("{");
       voucherEntries.forEach(entry -> {
-        int amount = reportAccountingWholeKrona(
-            entry.getDebitMinorValue() - entry.getCreditMinorValue(),
-            "SIE-exportens verifikatbelopp"
-        );
+        long amountMinor = Math.subtractExact(entry.getDebitMinorValue(), entry.getCreditMinorValue());
         lines.add("  #TRANS "
             + (entry.getAccountNumber() == null || entry.getAccountNumber().isBlank() ? "0000" : entry.getAccountNumber())
             + " {} "
-            + sieAmount(amount)
+            + ReportMoney.sieAmount(amountMinor)
             + " "
             + sieString(entry.getDescription() == null ? voucherText : entry.getDescription()));
       });
@@ -2069,8 +2062,7 @@ public class AccountingService {
   private void appendSieSaldo(List<String> lines, String type, int year, Map<String, Long> balances) {
     balances.forEach((account, amountMinor) -> {
       if (amountMinor != 0L) {
-        int amount = reportAccountingWholeKrona(amountMinor, "SIE-exportens " + type + " for konto " + account);
-        lines.add("#" + type + " " + year + " " + account + " " + sieAmount(amount));
+        lines.add("#" + type + " " + year + " " + account + " " + ReportMoney.sieAmount(amountMinor));
       }
     });
   }
@@ -2100,19 +2092,19 @@ public class AccountingService {
         .count();
     long totalDebitMinor = entries.stream().mapToLong(JournalEntry::getDebitMinorValue).reduce(0L, Math::addExact);
     long totalCreditMinor = entries.stream().mapToLong(JournalEntry::getCreditMinorValue).reduce(0L, Math::addExact);
-    int totalDebit = reportAccountingWholeKrona(totalDebitMinor, "SIE-kvittots totaldebet");
-    int totalCredit = reportAccountingWholeKrona(totalCreditMinor, "SIE-kvittots totalkredit");
+    BigDecimal totalDebit = ReportMoney.kronor(totalDebitMinor);
+    BigDecimal totalCredit = ReportMoney.kronor(totalCreditMinor);
     boolean exportReady = !entries.isEmpty()
-        && totalDebit == totalCredit
+        && totalDebitMinor == totalCreditMinor
         && criticalIssueCount == 0
         && validVoucherNumbers
         && validAccounts
-        && journalIntegrityReport.difference() == 0
+        && journalIntegrityReport.difference().signum() == 0
         && journalIntegrityReport.missingEvidenceCount() == 0;
     String message;
     if (entries.isEmpty()) {
       message = "No journal entries in the selected period.";
-    } else if (totalDebit != totalCredit || journalIntegrityReport.difference() != 0) {
+    } else if (totalDebitMinor != totalCreditMinor || journalIntegrityReport.difference().signum() != 0) {
       message = "SIE export is not ready because debit and credit do not balance.";
     } else if (voucherControlReport.criticalIssueCount() > 0) {
       message = "SIE export has critical voucher issues that should be fixed before handoff.";
@@ -2144,9 +2136,9 @@ public class AccountingService {
         String.valueOf(voucherControlReport.voucherCount()),
         String.valueOf(entries.size()),
         String.valueOf(accountCount),
-        String.valueOf(totalDebit),
-        String.valueOf(totalCredit),
-        String.valueOf(totalDebit - totalCredit),
+        ReportMoney.text(totalDebitMinor),
+        ReportMoney.text(totalCreditMinor),
+        ReportMoney.text(Math.subtractExact(totalDebitMinor, totalCreditMinor)),
         String.valueOf(criticalIssueCount),
         String.valueOf(warningIssueCount),
         String.valueOf(validVoucherNumbers),
@@ -2168,7 +2160,7 @@ public class AccountingService {
         accountCount,
         totalDebit,
         totalCredit,
-        totalDebit - totalCredit,
+        ReportMoney.kronor(Math.subtractExact(totalDebitMinor, totalCreditMinor)),
         criticalIssueCount,
         warningIssueCount,
         voucherControlReport.unbalancedVoucherCount(),
@@ -2200,7 +2192,7 @@ public class AccountingService {
     VoucherApprovalStats voucherApprovalStats = calculateVoucherApprovalStats(periodEntries);
     boolean sieExportReady = !periodEntries.isEmpty()
         && voucherControlReport.criticalIssueCount() == 0
-        && journalIntegrityReport.difference() == 0
+        && journalIntegrityReport.difference().signum() == 0
         && journalIntegrityReport.missingEvidenceCount() == 0;
 
     List<AccountantPackageItem> items = new ArrayList<>();
@@ -2260,8 +2252,8 @@ public class AccountingService {
     ));
     items.add(new AccountantPackageItem(
         "Beviskedja",
-        journalIntegrityReport.difference() != 0 || journalIntegrityReport.missingEvidenceCount() > 0 ? "critical" : "ok",
-        "Bokforingskedja differens " + journalIntegrityReport.difference() + " SEK, " + journalIntegrityReport.missingEvidenceCount() + " rader saknar tydlig kallkoppling. Periodstampel " + journalIntegrityReport.periodFingerprint() + ".",
+        journalIntegrityReport.difference().signum() != 0 || journalIntegrityReport.missingEvidenceCount() > 0 ? "critical" : "ok",
+        "Bokforingskedja differens " + ReportMoney.text(journalIntegrityReport.difference()) + " SEK, " + journalIntegrityReport.missingEvidenceCount() + " rader saknar tydlig kallkoppling. Periodstampel " + journalIntegrityReport.periodFingerprint() + ".",
         "/journal-integrity/export"
     ));
     items.add(new AccountantPackageItem(
@@ -2564,7 +2556,7 @@ public class AccountingService {
         .count();
     VoucherApprovalStats voucherApprovalStats = calculateVoucherApprovalStats(yearEntries);
 
-    boolean journalBalanced = journalIntegrityReport.difference() == 0;
+    boolean journalBalanced = journalIntegrityReport.difference().signum() == 0;
     List<ArchiveYearItem> items = new ArrayList<>();
     items.add(archiveItem(
         "journal",
@@ -2573,7 +2565,7 @@ public class AccountingService {
         yearEntries.size() + " rader / " + journalIntegrityReport.voucherCount() + " verifikat",
         journalBalanced
             ? "Bokforingskedjan balanserar. Periodstampel: " + journalIntegrityReport.periodFingerprint()
-            : "Bokforingskedjan har differens " + journalIntegrityReport.difference() + " SEK.",
+            : "Bokforingskedjan har differens " + ReportMoney.text(journalIntegrityReport.difference()) + " SEK.",
         "/journal-integrity/export och /general-ledger/export"
     ));
     items.add(archiveItem(
@@ -2716,8 +2708,8 @@ public class AccountingService {
           null,
           null,
           null,
-          0,
-          0,
+          BigDecimal.ZERO,
+          BigDecimal.ZERO,
           missingVoucherNumberCount + " journal line(s) are missing voucher number."
       ));
     }
@@ -2737,12 +2729,10 @@ public class AccountingService {
     for (Map.Entry<String, List<JournalEntry>> voucherGroup : voucherGroups.entrySet()) {
       String voucherNumber = voucherGroup.getKey();
       List<JournalEntry> voucherEntries = voucherGroup.getValue();
-      int debit = reportAccountingWholeKrona(
-          voucherEntries.stream().mapToLong(JournalEntry::getDebitMinorValue).reduce(0L, Math::addExact),
-          "verifikationskontrollens debetsumma");
-      int credit = reportAccountingWholeKrona(
-          voucherEntries.stream().mapToLong(JournalEntry::getCreditMinorValue).reduce(0L, Math::addExact),
-          "verifikationskontrollens kreditsumma");
+      long debitMinor = voucherEntries.stream().mapToLong(JournalEntry::getDebitMinorValue).reduce(0L, Math::addExact);
+      long creditMinor = voucherEntries.stream().mapToLong(JournalEntry::getCreditMinorValue).reduce(0L, Math::addExact);
+      BigDecimal debit = ReportMoney.kronor(debitMinor);
+      BigDecimal credit = ReportMoney.kronor(creditMinor);
       LocalDate voucherDate = voucherEntries.stream()
           .map(JournalEntry::getVoucherDate)
           .filter(date -> date != null)
@@ -2750,7 +2740,7 @@ public class AccountingService {
           .orElse(null);
       ParsedVoucherNumber parsedVoucherNumber = parseVoucherNumber(voucherNumber);
 
-      if (debit == credit) {
+      if (debitMinor == creditMinor) {
         balancedVoucherCount++;
       } else {
         unbalancedVoucherCount++;
@@ -2864,8 +2854,8 @@ public class AccountingService {
               expected,
               current,
               null,
-              0,
-              0,
+              BigDecimal.ZERO,
+              BigDecimal.ZERO,
               "Voucher series " + seriesEntry.getKey() + " jumps from " + previous + " to " + current + "."
           ));
         }
@@ -2893,8 +2883,8 @@ public class AccountingService {
               latestVoucher == null ? null : latestVoucher.sequenceNumber(),
               voucher.sequenceNumber(),
               voucher.voucherDate(),
-              0,
-              0,
+              BigDecimal.ZERO,
+              BigDecimal.ZERO,
               "Voucher " + voucher.voucherNumber() + " is dated " + voucher.voucherDate()
                   + " but an earlier number " + latestVoucher.voucherNumber() + " is dated " + latestDate + "."
           ));
@@ -3516,10 +3506,6 @@ public class AccountingService {
     return date.toString().replace("-", "");
   }
 
-  private String sieAmount(int value) {
-    return value + ".00";
-  }
-
   private boolean isSieAccount(String account) {
     return account != null && account.matches("[1-8][0-9]*");
   }
@@ -3679,10 +3665,12 @@ public class AccountingService {
       ParsedVoucherNumber parsedVoucherNumber = parseVoucherNumber(voucherNumber);
       String series = parsedVoucherNumber == null ? entry.getVoucherSeries() : parsedVoucherNumber.series();
       Integer sequenceNumber = parsedVoucherNumber == null ? null : parsedVoucherNumber.sequenceNumber();
-      int debit = reportAccountingWholeKrona(entry.getDebitMinorValue(), "verifikationskontrollens debetpost");
-      int credit = reportAccountingWholeKrona(entry.getCreditMinorValue(), "verifikationskontrollens kreditpost");
+      long debitMinor = entry.getDebitMinorValue();
+      long creditMinor = entry.getCreditMinorValue();
+      BigDecimal debit = ReportMoney.kronor(debitMinor);
+      BigDecimal credit = ReportMoney.kronor(creditMinor);
 
-      if (debit < 0 || credit < 0) {
+      if (debitMinor < 0 || creditMinor < 0) {
         issues.add(new VoucherControlIssue(
             "critical",
             "journal_line_negative_amount",
@@ -3697,7 +3685,7 @@ public class AccountingService {
         ));
       }
 
-      if (debit == 0 && credit == 0) {
+      if (debitMinor == 0 && creditMinor == 0) {
         issues.add(new VoucherControlIssue(
             "critical",
             "journal_line_zero_amount",
@@ -3712,7 +3700,7 @@ public class AccountingService {
         ));
       }
 
-      if (debit > 0 && credit > 0) {
+      if (debitMinor > 0 && creditMinor > 0) {
         issues.add(new VoucherControlIssue(
             "critical",
             "journal_line_has_debit_and_credit",

@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 public record VoucherControlIssue(
@@ -10,8 +11,8 @@ public record VoucherControlIssue(
     Integer expectedNumber,
     Integer actualNumber,
     LocalDate voucherDate,
-    int debit,
-    int credit,
+    BigDecimal debit,
+    BigDecimal credit,
     String message
 ) {
 }

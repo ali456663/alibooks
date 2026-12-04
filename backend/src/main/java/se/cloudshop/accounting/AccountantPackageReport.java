@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -34,7 +35,7 @@ public record AccountantPackageReport(
     int payablesTotalOutstanding,
     int payablesOverdueOutstanding,
     int payablesDueSoonOutstanding,
-    int journalIntegrityDifference,
+    BigDecimal journalIntegrityDifference,
     int journalIntegrityMissingEvidenceCount,
     String journalIntegrityPeriodFingerprint,
     String journalIntegrityFinalChainHash,
