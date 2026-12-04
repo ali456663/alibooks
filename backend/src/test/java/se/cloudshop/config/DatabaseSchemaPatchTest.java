@@ -106,7 +106,9 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate, times(1)).execute(contains("CREATE TABLE IF NOT EXISTS money_migration_checks"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_issues ADD COLUMN IF NOT EXISTS run_id"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_checks ADD COLUMN IF NOT EXISTS run_id"));
-    verify(jdbcTemplate, times(16)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(17)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE journal_entries ALTER COLUMN debit TYPE numeric(19,2) USING CAST(debit AS numeric(19,2))"));
+    verify(jdbcTemplate, times(1)).execute(contains("VALUES ('journal-entry-numeric-v1', 'whole-krona', 'numeric-19-2')"));
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("UPDATE products SET ")
             || statement.startsWith("UPDATE customer_orders SET "))

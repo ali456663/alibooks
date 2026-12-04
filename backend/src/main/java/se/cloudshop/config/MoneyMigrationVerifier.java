@@ -102,8 +102,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new MoneyColumn("vat_filings", "output_vat", "output_vat_minor"),
       new MoneyColumn("vat_filings", "input_vat", "input_vat_minor"),
       new MoneyColumn("vat_filings", "vat_to_pay", "vat_to_pay_minor"),
-      new MoneyColumn("journal_entries", "debit", "debit_minor"),
-      new MoneyColumn("journal_entries", "credit", "credit_minor"),
+      // numeric(19,2) since step 2 of the ore migration: ore are exact here.
+      new MoneyColumn("journal_entries", "debit", "debit_minor", true),
+      new MoneyColumn("journal_entries", "credit", "credit_minor", true),
       new MoneyColumn("owner_transactions", "amount", "amount_minor"),
       new MoneyColumn("audit_events", "amount", "amount_minor")
   );
@@ -193,7 +194,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
           + " WHERE " + column.legacyColumn() + " IS NOT NULL AND " + column.minorColumn()
           + " IS NOT NULL AND " + column.minorColumn() + " <> ROUND(CAST(" + column.legacyColumn()
           + " AS numeric) * " + minorUnitFactor + ", 0)");
-      long fractionalLegacy = API_MINOR_UNIT_AUTHORITATIVE ? 0L
+      long fractionalLegacy = API_MINOR_UNIT_AUTHORITATIVE || column.oreAllowed() ? 0L
           : count("SELECT COUNT(*) FROM " + column.table() + " WHERE " + column.legacyColumn()
               + " IS NOT NULL AND CAST(" + column.legacyColumn() + " AS numeric) "
               + "<> TRUNC(CAST(" + column.legacyColumn() + " AS numeric))");
@@ -216,6 +217,20 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
         failures.add(column.table() + "." + column.legacyColumn() + " has "
             + totalIssues + " non-exact row(s)");
       }
+    }
+
+    // Ore in journal_entries are only exact if the kronor columns really are
+    // numeric(19,2); an integer column would have rejected them and a wider scale
+    // could hold values the ore shadow cannot.
+    long journalColumnsWithWrongType = count("SELECT COUNT(*) FROM information_schema.columns "
+        + "WHERE table_schema = current_schema() AND table_name = 'journal_entries' "
+        + "AND column_name IN ('debit', 'credit') AND (data_type <> 'numeric' "
+        + "OR numeric_precision IS DISTINCT FROM 19 OR numeric_scale IS DISTINCT FROM 2)");
+    issueCount = Math.addExact(issueCount, journalColumnsWithWrongType);
+    recordCheck(runId, "schema:journal_entries.numeric", 2, journalColumnsWithWrongType,
+        "journal_entries.debit and credit must be numeric(19,2)");
+    if (journalColumnsWithWrongType > 0) {
+      failures.add("journal_entries.debit/credit must be numeric(19,2); run db/migrations/001_startup_schema_patch.sql");
     }
 
     recordCheck(runId, "legacy:whole-krona", checkedRows, fractionalLegacyIssues,
@@ -446,7 +461,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'customer-order-exact-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'product-money-guard-v1')",
+            + "WHERE migration_key = 'product-money-guard-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'journal-entry-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -474,6 +491,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       names.add("shadow:" + column.table() + "." + column.legacyColumn());
     }
     names.add("legacy:whole-krona");
+    names.add("schema:journal_entries.numeric");
     for (String table : MONEY_TABLES) {
       names.add("currency:" + table);
     }
@@ -723,7 +741,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
         , runId, MIGRATION_KEY, table, field, issueCode, "currency_code must be SEK", CURRENCY);
   }
 
-  private record MoneyColumn(String table, String legacyColumn, String minorColumn) {
+  private record MoneyColumn(String table, String legacyColumn, String minorColumn, boolean oreAllowed) {
+    private MoneyColumn(String table, String legacyColumn, String minorColumn) {
+      this(table, legacyColumn, minorColumn, false);
+    }
   }
 
   private record RequiredTrigger(String table, String name, String function, int eventMask, boolean deferred) {

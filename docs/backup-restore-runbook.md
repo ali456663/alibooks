@@ -153,7 +153,10 @@ minor-unit-exponent 2, alla definierade legacy/minor-skalarpar utan avvikelse
 (aven leverantorsbetalningar), och balanserade verifikat i `debit_minor` och
 `credit_minor`. En journalrad med negativt belopp eller bade debet och kredit
 positiva stoppas aven om verifikatet som helhet balanserar. Belopp som kraver
-avrundning godkanns inte. Restore-kontrollen
+avrundning godkanns inte. Journalens `debit` och `credit` far ha oren efter steg 2 i
+oremigreringen (`numeric(19,2)`), men aldrig mer an tva decimaler och alltid
+exakt lika med oreskuggan. Ovriga beloppskolumner maste fortfarande vara hela
+kronor. Restore-kontrollen
 kraver nu ocksa att de atta operativa pengatabellerna har aktiverade
 INSERT/UPDATE-sparrar kopplade till ratt integritetsfunktion. En saknad eller
 avstangd trigger stoppar aterlasningsgodkannandet, aven om historiska belopp

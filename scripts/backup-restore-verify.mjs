@@ -121,8 +121,11 @@ const MONEY_COLUMNS = [
   ["vat_filings", "output_vat", "output_vat_minor"],
   ["vat_filings", "input_vat", "input_vat_minor"],
   ["vat_filings", "vat_to_pay", "vat_to_pay_minor"],
-  ["journal_entries", "debit", "debit_minor"],
-  ["journal_entries", "credit", "credit_minor"],
+  // Ore are allowed in the journal since step 2 of the ore migration
+  // (numeric(19,2)). An older integer backup cannot hold ore, and the rounding
+  // check below still rejects more than two decimals in any column type.
+  ["journal_entries", "debit", "debit_minor", { oreAllowed: true }],
+  ["journal_entries", "credit", "credit_minor", { oreAllowed: true }],
   ["owner_transactions", "amount", "amount_minor"],
   ["audit_events", "amount", "amount_minor"],
 ];
@@ -184,11 +187,11 @@ function verifyMoneyModel(query) {
     throw new Error("Restored database has no valid SEK minor-unit exponent of 2.");
   }
 
-  const mismatchSelects = MONEY_COLUMNS.map(([table, legacy, minor]) =>
+  const mismatchSelects = MONEY_COLUMNS.map(([table, legacy, minor, options = {}]) =>
     `SELECT '${table}.${legacy}' AS field, count(*) AS mismatch_count FROM public."${table}"
       WHERE ("${legacy}" IS NULL) <> ("${minor}" IS NULL)
          OR ("${legacy}" IS NOT NULL AND
-             (CAST("${legacy}" AS numeric) <> TRUNC(CAST("${legacy}" AS numeric))
+             (${options.oreAllowed ? "false" : `CAST("${legacy}" AS numeric) <> TRUNC(CAST("${legacy}" AS numeric))`}
               OR CAST("${legacy}" AS numeric) * 100 <> ROUND(CAST("${legacy}" AS numeric) * 100, 0)
               OR "${minor}" IS DISTINCT FROM CAST("${legacy}" AS numeric) * 100))`);
   const mismatchRows = JSON.parse(query(`SELECT coalesce(json_agg(m), '[]'::json)

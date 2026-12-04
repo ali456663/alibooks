@@ -404,28 +404,61 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void blocksFractionalJournalDebitEvenWhenItsCentShadowMatches() {
+  void acceptsJournalOreOnceTheColumnsAreNumeric() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status()).containsEntry("state", "verified-shadow");
+    // Ore in debit/credit are exact since step 2; the whole-krona check no longer applies there.
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM journal_entries WHERE debit IS NOT NULL "
+        + "AND CAST(debit AS numeric) <> TRUNC(CAST(debit AS numeric))"), eq(Long.class));
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM journal_entries WHERE credit IS NOT NULL "
+        + "AND CAST(credit AS numeric) <> TRUNC(CAST(credit AS numeric))"), eq(Long.class));
+    // A journal ore value whose shadow does not match is still blocked.
+    verify(jdbcTemplate).queryForObject(contains("FROM journal_entries WHERE debit IS NOT NULL AND debit_minor "
+        + "IS NOT NULL AND debit_minor <> ROUND(CAST(debit AS numeric) * 100, 0)"), eq(Long.class));
+  }
+
+  @Test
+  void blocksStartupWhileJournalColumnsAreNotNumeric() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+    when(jdbcTemplate.queryForObject(contains("table_name = 'journal_entries' AND column_name IN ('debit', 'credit')"),
+        eq(Long.class))).thenReturn(2L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("numeric(19,2)");
+    assertThat(verifier.status()).containsEntry("state", "blocked");
+  }
+
+  @Test
+  void fractionalLegacyValuesOutsideTheJournalAreStillBlocked() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+    when(jdbcTemplate.queryForObject(contains("FROM owner_transactions WHERE amount IS NOT NULL "
+        + "AND CAST(amount AS numeric) <> TRUNC(CAST(amount AS numeric))"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("owner_transactions.amount");
+  }
+
+  private static JdbcTemplate verifiableJdbc() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
-    when(jdbcTemplate.queryForObject(contains("FROM journal_entries WHERE debit IS NOT NULL "
-        + "AND CAST(debit AS numeric) <> TRUNC(CAST(debit AS numeric))"), eq(Long.class)))
-        .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'customer-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("JOIN pg_trigger"), eq(Long.class))).thenReturn(32L);
     when(jdbcTemplate.queryForObject(contains("FROM currencies"), eq(Integer.class))).thenReturn(2);
-
-    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
-
-    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("journal_entries.debit");
-    assertThat(verifier.status()).containsEntry("state", "blocked");
-    verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM journal_entries")
-            && sql.contains("TRUNC(CAST(debit AS numeric))")),
-        any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
+    return jdbcTemplate;
   }
 
   @Test

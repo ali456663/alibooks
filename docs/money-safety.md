@@ -527,6 +527,18 @@ overskrivning. Spara underlag och backup, utred ursprungsbeloppet och
 genomfor en granskat versionssatt migrering. Detta ar en ytterligare
 NO-GO-kontroll, inte en fullstandig ore-migrering eller ett produktionsgodkannande.
 
+## Journalen i numeric(19,2) (2026-12-04)
+
+Steg 2 i [oremigreringen](ore-migrering-plan.md) gor `journal_entries.debit`
+och `credit` till `numeric(19,2)`. For journalen galler darfor inte langre
+kravet pa hela kronor i `legacy:whole-krona`; oren ar exakta dar. Kravet att
+kronkolumnen och oreskuggan ar exakt lika (`MINOR_MISMATCH`,
+`ROUNDING_REQUIRED`) galler som tidigare. Den nya kontrollen
+`schema:journal_entries.numeric` stoppar uppstart om kolumnerna inte har
+precis den typen, och en kontrollpunkt fran fore migreringen
+(`journal-entry-numeric-v1`) ateranvands inte. Ovriga 30 beloppskolumner
+kraver fortfarande hela kronor.
+
 ## Fakturakalla och omstart (2026-10-12)
 
 Produktpriser och kundfakturor normaliseras och backfylls nu bara fore den

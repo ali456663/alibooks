@@ -3171,6 +3171,12 @@ function App() {
         headers: authHeaders(authToken)
       });
       const data = await response.json();
+      // An error body is an object, not a list; rendering it would crash the app.
+      if (!response.ok || !Array.isArray(data)) {
+        setReminders([]);
+        setError(data?.message || "Could not load reminders.");
+        return;
+      }
       setReminders(data);
     } catch {
       setError("Could not load reminders.");
@@ -3183,6 +3189,11 @@ function App() {
         headers: authHeaders(authToken)
       });
       const data = await response.json();
+      if (!response.ok) {
+        setAdvisorSummary(null);
+        setError(data?.message || "Could not load advisor summary.");
+        return;
+      }
       setAdvisorSummary(data);
     } catch {
       setError("Could not load advisor summary.");

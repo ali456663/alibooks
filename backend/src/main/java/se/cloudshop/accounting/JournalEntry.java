@@ -11,6 +11,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -46,8 +47,10 @@ public class JournalEntry {
   private String accountNumber;
   private String accountName;
   private String voucherNumber;
-  private int debit;
-  private int credit;
+  @jakarta.persistence.Column(name = "debit", nullable = false, precision = 19, scale = 2)
+  private BigDecimal debit = BigDecimal.ZERO.setScale(2);
+  @jakarta.persistence.Column(name = "credit", nullable = false, precision = 19, scale = 2)
+  private BigDecimal credit = BigDecimal.ZERO.setScale(2);
   @jakarta.persistence.Column(name = "debit_minor")
   private Long debitMinor;
   @jakarta.persistence.Column(name = "credit_minor")
@@ -75,19 +78,37 @@ public class JournalEntry {
   }
 
   public JournalEntry(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account, String voucherNumber, int debit, int credit, String description, LocalDate voucherDate) {
+    this(invoice, expense, supplierInvoice, account, voucherNumber,
+        toMinorUnits(debit, "debit"), toMinorUnits(credit, "credit"), description, voucherDate);
+  }
+
+  private JournalEntry(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account, String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
     this.invoice = invoice;
     this.expense = expense;
     this.supplierInvoice = supplierInvoice;
     this.accountNumber = account.getNumber();
     this.accountName = account.getName();
     this.voucherNumber = voucherNumber;
-    this.debit = debit;
-    this.credit = credit;
-    this.debitMinor = toMinorUnits(debit, "debit");
-    this.creditMinor = toMinorUnits(credit, "credit");
+    this.debit = kronor(debitMinor);
+    this.credit = kronor(creditMinor);
+    this.debitMinor = debitMinor;
+    this.creditMinor = creditMinor;
     this.description = description;
     this.voucherDate = voucherDate == null ? LocalDate.now() : voucherDate;
     this.createdAt = Instant.now();
+  }
+
+  /**
+   * Creates a journal row from exact amounts in ore. The stored kronor columns are
+   * derived as minor / 100 with scale 2, so no rounding can happen on the way to
+   * the database.
+   */
+  public static JournalEntry ofMinor(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account, String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
+    return new JournalEntry(invoice, expense, supplierInvoice, account, voucherNumber, debitMinor, creditMinor, description, voucherDate);
+  }
+
+  public static JournalEntry ofMinor(Account account, String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
+    return ofMinor(null, null, null, account, voucherNumber, debitMinor, creditMinor, description, voucherDate);
   }
 
   public Long getId() {
@@ -148,11 +169,13 @@ public class JournalEntry {
     }
   }
 
-  public int getDebit() {
+  /** Debit in kronor with two decimals, derived from and always equal to {@link #getDebitMinor()} / 100. */
+  public BigDecimal getDebit() {
     return debit;
   }
 
-  public int getCredit() {
+  /** Credit in kronor with two decimals, derived from and always equal to {@link #getCreditMinor()} / 100. */
+  public BigDecimal getCredit() {
     return credit;
   }
 
@@ -361,8 +384,9 @@ public class JournalEntry {
   }
 
   /**
-   * Legacy whole-krona columns remain authoritative during the staged migration.
-   * Validate persisted values without repairing them during reads or unrelated updates.
+   * The kronor columns (numeric(19,2)) and the ore shadows must describe the same
+   * amount. Validate persisted values without repairing them during reads or
+   * unrelated updates.
    */
   @PostLoad
   @PreUpdate
@@ -390,7 +414,8 @@ public class JournalEntry {
   }
 
   private void validateMoneySides() {
-    if (!"SEK".equals(currencyCode) || debit < 0 || credit < 0 || (debit > 0 && credit > 0)) {
+    if (!"SEK".equals(currencyCode) || debit == null || credit == null
+        || debit.signum() < 0 || credit.signum() < 0 || (debit.signum() > 0 && credit.signum() > 0)) {
       throw new JournalMoneyIntegrityException();
     }
   }
@@ -401,6 +426,25 @@ public class JournalEntry {
     } catch (ArithmeticException exception) {
       throw new IllegalArgumentException("Journal entry " + field + " is outside the supported money range.", exception);
     }
+  }
+
+  // Exact: a value with more than two decimals or outside the long range is an
+  // integrity error, never rounded.
+  private static long toMinorUnits(BigDecimal amount, String field) {
+    if (amount == null) throw new JournalMoneyIntegrityException();
+    try {
+      return amount.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      throw new JournalMoneyIntegrityException();
+    }
+  }
+
+  // Every non-negative long in ore fits numeric(19,2) (17 integer digits).
+  private static BigDecimal kronor(long minor) {
+    if (minor < 0) {
+      throw new IllegalArgumentException("Journal entry amounts cannot be negative.");
+    }
+    return BigDecimal.valueOf(minor, 2);
   }
 
   private static long minorValue(Long shadow) {

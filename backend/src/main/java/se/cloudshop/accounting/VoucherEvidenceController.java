@@ -74,7 +74,7 @@ public class VoucherEvidenceController {
     List<JournalEntry> entries = accountingService.createManualMultiLineEntry(request);
     String voucherNumber = entries.getFirst().getVoucherNumber();
     VoucherEvidence evidence = evidenceService.attach(voucherNumber, file);
-    int amount = Math.toIntExact(entries.stream().mapToLong(JournalEntry::getDebit).sum());
+    int amount = auditAmount(entries);
     auditService.record("voucher", "journal_entry", voucherNumber, "manual_multi_created", voucherNumber,
         "Manual multi-line voucher created with archived document", amount, authorization);
     auditEvidence(evidence, authorization);
@@ -93,7 +93,7 @@ public class VoucherEvidenceController {
     List<JournalEntry> entries = accountingService.createOpeningBalanceEntry(request);
     String voucherNumber = entries.getFirst().getVoucherNumber();
     VoucherEvidence evidence = evidenceService.attach(voucherNumber, file);
-    int amount = Math.toIntExact(entries.stream().mapToLong(JournalEntry::getDebit).sum());
+    int amount = auditAmount(entries);
     auditService.record("voucher", "journal_entry", voucherNumber, "opening_balance_created", voucherNumber,
         "Opening balance voucher created with archived document", amount, authorization);
     auditEvidence(evidence, authorization);
@@ -150,5 +150,18 @@ public class VoucherEvidenceController {
 
   public record EvidenceInfo(String voucherNumber, String fileName, String contentType, String sha256,
                              String uploadedAt, int size) {
+  }
+
+  // The audit log still stores whole kronor. Manual vouchers are entered in whole
+  // kronor until the write flows take ore (step 3), so the sum is exact here.
+  private static int auditAmount(List<JournalEntry> entries) {
+    long debitMinor = 0;
+    for (JournalEntry entry : entries) {
+      debitMinor = Math.addExact(debitMinor, entry.getDebitMinorValue());
+    }
+    if (debitMinor % 100 != 0) {
+      throw new IllegalStateException("Voucher total has ore; the audit log takes whole kronor.");
+    }
+    return Math.toIntExact(debitMinor / 100);
   }
 }

@@ -323,6 +323,18 @@ try {
     sql(source, "DELETE FROM journal_entries WHERE voucher_number = 'M-legacy'; DELETE FROM journal_voucher_registry WHERE voucher_number = 'M-legacy';"); backup();
     console.log("PASS: historical manual voucher without evidence is reported separately"); passed++;
 
+    // Step 2 of the ore migration: the journal holds exact ore in numeric(19,2).
+    sql(source, "ALTER TABLE journal_entries ALTER COLUMN debit TYPE numeric(19,2), ALTER COLUMN credit TYPE numeric(19,2);");
+    sql(source, `INSERT INTO journal_entries VALUES (7, 'M-ore', 1250.50, 125050, 0, 0, 'SEK', NULL, '1930', '2026-09-04'),
+      (8, 'M-ore', 0, 0, 1250.50, 125050, 'SEK', NULL, '3001', '2026-09-04');
+      INSERT INTO journal_voucher_registry VALUES ('M-ore', 0, true);`); backup();
+    assert.equal((await verifyBackup(dump, receipts)).voucherEvidence.vouchersMissingEvidence, 1);
+    console.log("PASS: balanced journal voucher with ore is approved after restore"); passed++;
+    sql(source, "UPDATE journal_entries SET credit_minor = 125049 WHERE id = 8;"); backup();
+    await assert.rejects(verifyBackup(dump, receipts), /journal_entries.credit/);
+    console.log("PASS: journal ore that disagree with the ore shadow block restore approval"); passed++;
+    sql(source, "DELETE FROM journal_entries WHERE voucher_number = 'M-ore'; DELETE FROM journal_voucher_registry WHERE voucher_number = 'M-ore';"); backup();
+
     const deploy = readFileSync(new URL("./ec2-deploy.sh", import.meta.url), "utf8").replaceAll("\r\n", "\n");
     function deployProbe(id, mount) {
       const stub = `COMPOSE_FILE=/etc/hosts
@@ -515,8 +527,8 @@ sh() {
     console.log("PASS: invalid dump blocks verification"); passed++;
 
   });
-  assert.equal(passed, 61);
-  console.log(`Backup/restore integration: ${passed}/61 passed. Synthetic fixtures, not a production backup approval.`);
+  assert.equal(passed, 63);
+  console.log(`Backup/restore integration: ${passed}/63 passed. Synthetic fixtures, not a production backup approval.`);
 } finally {
   // root is the unique directory returned by mkdtempSync, never user input.
   assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));

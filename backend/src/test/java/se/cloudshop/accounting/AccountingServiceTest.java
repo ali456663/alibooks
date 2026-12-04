@@ -159,16 +159,16 @@ class AccountingServiceTest {
     invoice.registerRefund(invoice.getInvoiceDate(), first, "first refund");
     accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), last);
     List<JournalEntry> entries = savedJournalEntries();
-    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getCredit).sum())
-        .isEqualTo(invoice.getVatAmount());
-    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(invoice.getVatAmount());
+    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getCreditMinorValue).sum())
+        .isEqualTo(invoice.getVatAmount() * 100L);
+    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebitMinorValue).sum())
+        .isEqualTo(invoice.getVatAmount() * 100L);
     assertThat(entries).allSatisfy(e -> {
       assertThat(e.getDebit()).isNotNegative();
       assertThat(e.getCredit()).isNotNegative();
     });
-    assertThat(entries.stream().mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(entries.stream().mapToLong(JournalEntry::getCredit).sum());
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum())
+        .isEqualTo(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum());
   }
 
   @ParameterizedTest
@@ -183,10 +183,10 @@ class AccountingServiceTest {
     invoice.registerPayment(LocalDate.now(), first, "first");
     accountingService.createSupplierInvoicePaymentEntries(invoice, LocalDate.now(), total - first, "last");
     List<JournalEntry> entries = savedJournalEntries();
-    assertThat(entries.stream().filter(e -> "2641".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(vat);
-    assertThat(entries.stream().mapToLong(JournalEntry::getDebit).sum()).isEqualTo(total);
-    assertThat(entries.stream().mapToLong(JournalEntry::getCredit).sum()).isEqualTo(total);
+    assertThat(entries.stream().filter(e -> "2641".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebitMinorValue).sum())
+        .isEqualTo(vat * 100L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum()).isEqualTo(total * 100L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum()).isEqualTo(total * 100L);
   }
 
   private final AccountRepository accountRepository = mock(AccountRepository.class);
@@ -365,18 +365,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1510");
-      assertThat(entry.getDebit()).isEqualTo(1250);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1000);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(250));
     });
   }
 
@@ -578,18 +578,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isEqualTo(625);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(625));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(500);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(500));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(125);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(125));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("B-1");
@@ -623,8 +623,8 @@ class AccountingServiceTest {
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).hasSize(2);
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1930", "3041");
-    assertThat(entries.stream().mapToInt(JournalEntry::getDebit).sum()).isEqualTo(1);
-    assertThat(entries.stream().mapToInt(JournalEntry::getCredit).sum()).isEqualTo(1);
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum()).isEqualTo(100L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum()).isEqualTo(100L);
   }
 
   @Test
@@ -644,18 +644,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isEqualTo(333);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(333));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(266);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(266));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(67);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(67));
     });
   }
 
@@ -673,13 +673,13 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(2);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1510");
-      assertThat(entry.getDebit()).isEqualTo(1250);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("AR-1");
@@ -702,18 +702,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
-      assertThat(entry.getDebit()).isEqualTo(1000);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
-      assertThat(entry.getDebit()).isEqualTo(250);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(250));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("AR-1");
@@ -734,8 +734,8 @@ class AccountingServiceTest {
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).hasSize(2);
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "1930");
-    assertThat(entries.stream().mapToInt(JournalEntry::getDebit).sum()).isEqualTo(1);
-    assertThat(entries.stream().mapToInt(JournalEntry::getCredit).sum()).isEqualTo(1);
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum()).isEqualTo(100L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum()).isEqualTo(100L);
   }
 
   @Test
@@ -988,13 +988,13 @@ class AccountingServiceTest {
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("8999");
-      assertThat(entry.getDebit()).isEqualTo(600);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(600));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2019");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(600);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(600));
     });
   }
 
@@ -1108,18 +1108,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
-      assertThat(entry.getDebit()).isEqualTo(250);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(250));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(100);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(100));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2650");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(150);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(150));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("MOMS-1");
@@ -1153,17 +1153,17 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
-      assertThat(entry.getDebit()).isEqualTo(100);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(100));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(250));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1650");
-      assertThat(entry.getDebit()).isEqualTo(150);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(150));
       assertThat(entry.getCredit()).isZero();
     });
   }
@@ -1190,23 +1190,23 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(4);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2650");
-      assertThat(entry.getDebit()).isEqualTo(150);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(150));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2012");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(150);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(150));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2012");
-      assertThat(entry.getDebit()).isEqualTo(150);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(150));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(150);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(150));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("MOMS-PAY-1");
@@ -1242,11 +1242,11 @@ class AccountingServiceTest {
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1630");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(150);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(150));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1630");
-      assertThat(entry.getDebit()).isEqualTo(150);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(150));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).allSatisfy(entry -> assertThat(entry.getVoucherNumber()).isEqualTo("MOMS-PAY-AB-1"));
@@ -2245,13 +2245,13 @@ class AccountingServiceTest {
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isEqualTo(1000);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2018");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1000);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
     });
   }
 
@@ -2439,18 +2439,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1580");
-      assertThat(entry.getDebit()).isEqualTo(1250);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1000);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(250));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("S-1");
@@ -2472,14 +2472,14 @@ class AccountingServiceTest {
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo(salesAccount);
-      assertThat(entry.getCredit()).isEqualTo(netAmount);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(netAmount));
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo(vatAccount);
-      assertThat(entry.getCredit()).isEqualTo(vatAmount);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(vatAmount));
     });
-    assertThat(entries.stream().mapToInt(JournalEntry::getDebit).sum())
-        .isEqualTo(entries.stream().mapToInt(JournalEntry::getCredit).sum());
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum())
+        .isEqualTo(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum());
   }
 
   @Test
@@ -2580,18 +2580,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isEqualTo(1211);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1211));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("6570");
-      assertThat(entry.getDebit()).isEqualTo(39);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(39));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1580");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getVoucherNumber()).isEqualTo("SU-1");
@@ -2632,18 +2632,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(2);
     assertThat(entries).noneSatisfy(entry -> assertThat(entry.getAccountNumber()).isEqualTo("6570"));
     assertThat(entries).allSatisfy(entry -> {
-      assertThat(entry.getDebit() + entry.getCredit()).isGreaterThan(0);
+      assertThat(entry.getDebit().add(entry.getCredit())).isPositive();
       assertThat(entry.getVoucherNumber()).isEqualTo("SU-2");
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isEqualTo(999);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(999));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1580");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(999);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(999));
     });
   }
 
@@ -2678,18 +2678,18 @@ class AccountingServiceTest {
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("5420");
-      assertThat(entry.getDebit()).isEqualTo(800);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(800));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
-      assertThat(entry.getDebit()).isEqualTo(200);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(200));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1000);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
     });
   }
 
@@ -2720,18 +2720,18 @@ class AccountingServiceTest {
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("5420");
-      assertThat(entry.getDebit()).isEqualTo(1000);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(1000));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
-      assertThat(entry.getDebit()).isEqualTo(250);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(250));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2440");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(1250);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(1250));
     });
   }
 
@@ -2829,13 +2829,13 @@ class AccountingServiceTest {
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2440");
-      assertThat(entry.getDebit()).isEqualTo(100);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(100));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(100);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(100));
       assertThat(entry.getDescription()).contains("BANK-1");
     });
   }
@@ -2863,18 +2863,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("5420");
-      assertThat(entry.getDebit()).isEqualTo(500);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(500));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
-      assertThat(entry.getDebit()).isEqualTo(125);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(125));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(625);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(625));
     });
     assertThat(entries).allSatisfy(entry -> {
       assertThat(entry.getSupplierInvoice()).isSameAs(invoice);
@@ -2932,18 +2932,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("5420");
-      assertThat(entry.getDebit()).isEqualTo(266);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(266));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
-      assertThat(entry.getDebit()).isEqualTo(67);
+      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(67));
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(333);
+      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(333));
     });
   }
 
