@@ -7,7 +7,8 @@ AliBooks far inte anvandas med skarp kunddata, bokforingsdata eller betalningar 
 Det finns aven interna blockerare: fullt ore-stod och en bredare beloppsmodell
 ar inte fardiga. Centrala rapporter stoppar nu summor utanfor nuvarande grans;
 andra modulers summering aterstar. En gron release-gate godkanner inte skarp bokforing.
-Se [beloppssakerhet](money-safety.md) for verifierade rattningar och kvarvarande risker.
+Se [beloppssakerhet](money-safety.md) for verifierade rattningar och kvarvarande risker
+samt [planen for orestod](ore-migrering-plan.md).
 
 ## Statusnivaer
 

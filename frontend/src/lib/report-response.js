@@ -7,6 +7,16 @@ const contracts = {
     rows: ["lines"],
     rowAmounts: ["openingDebit", "openingCredit", "periodDebit", "periodCredit", "closingDebit", "closingCredit"]
   },
+  profitMinor: {
+    amounts: ["totalRevenueMinor", "totalExpensesMinor", "resultMinor"],
+    rows: ["revenue", "expenses"],
+    rowAmounts: ["amountMinor"]
+  },
+  balanceMinor: {
+    amounts: ["totalAssetsMinor", "totalLiabilitiesAndEquityMinor", "differenceMinor"],
+    rows: ["assets", "liabilitiesAndEquity"],
+    rowAmounts: ["amountMinor"]
+  },
   trialMinor: {
     amounts: ["openingDebitTotalMinor", "openingCreditTotalMinor", "periodDebitTotalMinor", "periodCreditTotalMinor", "closingDebitTotalMinor", "closingCreditTotalMinor", "differenceMinor"],
     rows: ["lines"],
@@ -29,7 +39,44 @@ export async function readReportResponse(response, kind, fallback) {
       row && typeof row.accountNumber === "string" && typeof row.accountName === "string"
       && rowAmounts.every(amount => Number.isSafeInteger(row[amount]))));
   if (!valid || (kind === "trialMinor" && !validMinorTrial(data))) throw new Error(fallback);
+  if (kind === "profitMinor") {
+    if (!validMinorProfit(data)) throw new Error(fallback);
+    return withKronorFields(data, contract, { totalRevenueMinor: "totalRevenue", totalExpensesMinor: "totalExpenses", resultMinor: "result" });
+  }
+  if (kind === "balanceMinor") {
+    if (!validMinorBalance(data)) throw new Error(fallback);
+    return withKronorFields(data, contract, { totalAssetsMinor: "totalAssets", totalLiabilitiesAndEquityMinor: "totalLiabilitiesAndEquity", differenceMinor: "difference" });
+  }
   return data;
+}
+
+// Exact ore stay in the *Minor fields. The kronor fields keep older views working;
+// they are for display and comparisons only, never for summing money.
+function withKronorFields(data, contract, totals) {
+  const result = { ...data };
+  for (const [minorField, kronorField] of Object.entries(totals)) result[kronorField] = data[minorField] / 100;
+  for (const rowsField of contract.rows) {
+    result[rowsField] = data[rowsField].map(row => ({ ...row, amount: row.amountMinor / 100 }));
+  }
+  return result;
+}
+
+function sumMinor(rows) {
+  return rows.reduce((sum, row) => sum + BigInt(row.amountMinor), 0n);
+}
+
+function validMinorProfit(data) {
+  if (data.currencyCode !== "SEK" || data.minorUnitExponent !== 2) return false;
+  return sumMinor(data.revenue) === BigInt(data.totalRevenueMinor)
+    && sumMinor(data.expenses) === BigInt(data.totalExpensesMinor)
+    && BigInt(data.totalRevenueMinor) - BigInt(data.totalExpensesMinor) === BigInt(data.resultMinor);
+}
+
+function validMinorBalance(data) {
+  if (data.currencyCode !== "SEK" || data.minorUnitExponent !== 2) return false;
+  return sumMinor(data.assets) === BigInt(data.totalAssetsMinor)
+    && sumMinor(data.liabilitiesAndEquity) === BigInt(data.totalLiabilitiesAndEquityMinor)
+    && BigInt(data.totalAssetsMinor) - BigInt(data.totalLiabilitiesAndEquityMinor) === BigInt(data.differenceMinor);
 }
 
 function validMinorTrial(data) {

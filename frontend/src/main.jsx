@@ -3293,10 +3293,10 @@ function App() {
     setProfitAndLoss(null);
     const fallback = language === "sv" ? "Kunde inte ladda resultatrapport." : "Could not load profit and loss report.";
     try {
-      const response = await fetch(`${apiUrl}/profit-and-loss${selectedReportQuery(true)}`, {
+      const response = await fetch(`${apiUrl}/v2/profit-and-loss${selectedReportQuery(true)}`, {
         headers: authHeaders(authToken)
       });
-      setProfitAndLoss(await readReportResponse(response, "profit", fallback));
+      setProfitAndLoss(await readReportResponse(response, "profitMinor", fallback));
     } catch (error) {
       setError(error?.message || fallback);
     }
@@ -3306,10 +3306,10 @@ function App() {
     setBalanceReport(null);
     const fallback = language === "sv" ? "Kunde inte ladda balansrapport." : "Could not load balance report.";
     try {
-      const response = await fetch(`${apiUrl}/balance-report${selectedReportQuery(false)}`, {
+      const response = await fetch(`${apiUrl}/v2/balance-report${selectedReportQuery(false)}`, {
         headers: authHeaders(authToken)
       });
-      setBalanceReport(await readReportResponse(response, "balance", fallback));
+      setBalanceReport(await readReportResponse(response, "balanceMinor", fallback));
     } catch (error) {
       setError(error?.message || fallback);
     }
@@ -8228,12 +8228,12 @@ function App() {
 
   async function downloadProfitAndLossCsv() {
     setError("");
-    await downloadCsv(`/profit-and-loss/export${selectedReportQuery(true)}`, "profit-and-loss.csv", "Could not export profit and loss report.");
+    await downloadCsv(`/v2/profit-and-loss/export${selectedReportQuery(true)}`, "resultatrapport-ore.csv", "Could not export profit and loss report.");
   }
 
   async function downloadBalanceReportCsv() {
     setError("");
-    await downloadCsv(`/balance-report/export${selectedReportQuery(false)}`, "balance-report.csv", "Could not export balance report.");
+    await downloadCsv(`/v2/balance-report/export${selectedReportQuery(false)}`, "balansrapport-ore.csv", "Could not export balance report.");
   }
 
   async function downloadTrialBalanceCsv() {
@@ -41303,11 +41303,11 @@ function App() {
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {profitAndLoss.totalRevenue} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(profitAndLoss.totalRevenueMinor, language)}</footer>
               </article>
 
               <article className="report-card">
@@ -41320,16 +41320,16 @@ function App() {
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {profitAndLoss.totalExpenses} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(profitAndLoss.totalExpensesMinor, language)}</footer>
               </article>
 
               <article className="report-card result-card">
                 <h3>{t.result}</h3>
-                <strong>{profitAndLoss.result} SEK</strong>
+                <strong>{formatMinorAmount(profitAndLoss.resultMinor, language)}</strong>
               </article>
             </div>
           ) : (
@@ -41360,11 +41360,11 @@ function App() {
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {balanceReport.totalAssets} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(balanceReport.totalAssetsMinor, language)}</footer>
               </article>
 
               <article className="report-card">
@@ -41372,21 +41372,21 @@ function App() {
                 {balanceReport.liabilitiesAndEquity.length === 0 ? (
                   <p className="muted-line">{language === "sv" ? "Inga skulder eller eget kapital annu." : "No liabilities or equity yet."}</p>
                 ) : (
-                  balanceReport.liabilitiesAndEquity.map((line) => (
-                    <p key={line.accountNumber}>
+                  balanceReport.liabilitiesAndEquity.map((line, index) => (
+                    <p key={`${line.accountNumber}-${index}`}>
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {balanceReport.totalLiabilitiesAndEquity} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(balanceReport.totalLiabilitiesAndEquityMinor, language)}</footer>
               </article>
 
               <article className="report-card result-card">
                 <h3>{t.difference}</h3>
-                <strong>{balanceReport.difference} SEK</strong>
+                <strong>{formatMinorAmount(balanceReport.differenceMinor, language)}</strong>
               </article>
             </div>
           ) : (
