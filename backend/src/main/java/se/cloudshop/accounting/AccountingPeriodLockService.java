@@ -152,11 +152,11 @@ public class AccountingPeriodLockService {
     if (unbalancedVoucherCount > 0) {
       blockers.add(unbalancedVoucherCount + " obalanserade verifikat finns i perioden.");
     }
-    if (balanceReport.difference() != 0) {
-      blockers.add("Balansrapporten har differens " + balanceReport.difference() + " SEK.");
+    if (balanceReport.difference().signum() != 0) {
+      blockers.add("Balansrapporten har differens " + ReportMoney.text(balanceReport.difference()) + " SEK.");
     }
-    if (trialBalanceReport.difference() != 0) {
-      blockers.add("Saldobalansen har differens " + trialBalanceReport.difference() + " SEK.");
+    if (trialBalanceReport.difference().signum() != 0) {
+      blockers.add("Saldobalansen har differens " + ReportMoney.text(trialBalanceReport.difference()) + " SEK.");
     }
     if (voucherControlReport.criticalIssueCount() > 0) {
       blockers.add(voucherControlReport.criticalIssueCount() + " kritiska verifikationspunkter finns i perioden.");

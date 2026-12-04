@@ -214,21 +214,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        1000,
-        900,
-        100
+        BigDecimal.valueOf(1000),
+        BigDecimal.valueOf(900),
+        BigDecimal.valueOf(100)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        1000,
-        900,
-        1000,
-        900,
-        100
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(1000),
+        BigDecimal.valueOf(900),
+        BigDecimal.valueOf(1000),
+        BigDecimal.valueOf(900),
+        BigDecimal.valueOf(100)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,
@@ -266,8 +266,8 @@ class AccountingPeriodLockServiceTest {
     PeriodCloseCheckResult result = periodLockService.checkPeriod(lockDate);
 
     assertThat(result.readyToLock()).isFalse();
-    assertThat(result.balanceDifference()).isEqualTo(100);
-    assertThat(result.trialBalanceDifference()).isEqualTo(100);
+    assertThat(result.balanceDifference()).isEqualByComparingTo("100");
+    assertThat(result.trialBalanceDifference()).isEqualByComparingTo("100");
     assertThat(result.voucherCriticalIssueCount()).isEqualTo(1);
     assertThat(result.vatCriticalIssueCount()).isEqualTo(1);
     assertThat(result.sieExportReady()).isFalse();
@@ -290,21 +290,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,
@@ -373,21 +373,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,
@@ -644,21 +644,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,

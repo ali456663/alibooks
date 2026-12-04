@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 public record GeneralLedgerEntry(
@@ -14,9 +15,9 @@ public record GeneralLedgerEntry(
     String evidenceStatus,
     String evidenceHash,
     String correctionOfVoucherNumber,
-    int debit,
-    int credit,
-    int balance,
+    BigDecimal debit,
+    BigDecimal credit,
+    BigDecimal balance,
     String integrityHash
 ) {
 }

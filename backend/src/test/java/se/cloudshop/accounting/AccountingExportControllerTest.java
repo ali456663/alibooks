@@ -126,11 +126,11 @@ class AccountingExportControllerTest {
     ProfitAndLossReport report = new ProfitAndLossReport(
         from,
         to,
-        List.of(new ReportLine("3041", "Forsaljning", 2000)),
-        List.of(new ReportLine("5420", "Programvaror", 500)),
-        2000,
-        500,
-        1500
+        List.of(new ReportLine("3041", "Forsaljning", BigDecimal.valueOf(2000))),
+        List.of(new ReportLine("5420", "Programvaror", BigDecimal.valueOf(500))),
+        BigDecimal.valueOf(2000),
+        BigDecimal.valueOf(500),
+        BigDecimal.valueOf(1500)
     );
     when(accountingService.createProfitAndLossReport(from, to)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -158,11 +158,11 @@ class AccountingExportControllerTest {
     LocalDate to = LocalDate.of(2026, 7, 31);
     BalanceReport report = new BalanceReport(
         to,
-        List.of(new ReportLine("1930", "Foretagskonto", 2000)),
-        List.of(new ReportLine("2010", "Eget kapital", -2000)),
-        2000,
-        -2000,
-        0
+        List.of(new ReportLine("1930", "Foretagskonto", BigDecimal.valueOf(2000))),
+        List.of(new ReportLine("2010", "Eget kapital", BigDecimal.valueOf(-2000))),
+        BigDecimal.valueOf(2000),
+        BigDecimal.valueOf(-2000),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createBalanceReport(to)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -233,14 +233,14 @@ class AccountingExportControllerTest {
     TrialBalanceReport report = new TrialBalanceReport(
         from,
         to,
-        List.of(new TrialBalanceLine("1930", "Foretagskonto", 0, 0, 1250, 0, 1250, 0)),
-        0,
-        0,
-        1250,
-        1250,
-        1250,
-        1250,
-        0
+        List.of(new TrialBalanceLine("1930", "Foretagskonto", BigDecimal.valueOf(0), BigDecimal.valueOf(0), BigDecimal.valueOf(1250), BigDecimal.valueOf(0), BigDecimal.valueOf(1250), BigDecimal.valueOf(0))),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createTrialBalanceReport(from, to)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -274,10 +274,10 @@ class AccountingExportControllerTest {
         List.of(new GeneralLedgerAccount(
             "1930",
             "Foretagskonto",
-            0,
-            1250,
-            0,
-            1250,
+            BigDecimal.valueOf(0),
+            BigDecimal.valueOf(1250),
+            BigDecimal.valueOf(0),
+            BigDecimal.valueOf(1250),
             List.of(new GeneralLedgerEntry(
                 10L,
                 LocalDate.of(2026, 7, 10),
@@ -290,16 +290,16 @@ class AccountingExportControllerTest {
                 "traceable",
                 "",
                 "",
-                1250,
-                0,
-                1250,
+                BigDecimal.valueOf(1250),
+                BigDecimal.valueOf(0),
+                BigDecimal.valueOf(1250),
                 "A".repeat(64)
             ))
         )),
         1,
         1,
-        1250,
-        0
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createGeneralLedgerReport(from, to, "1930")).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -334,8 +334,8 @@ class AccountingExportControllerTest {
         List.of(),
         0,
         0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createGeneralLedgerReport(from, to, accountNumber)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");

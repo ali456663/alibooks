@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 public record AnnualResultVoucherPreview(
@@ -10,10 +11,10 @@ public record AnnualResultVoucherPreview(
     String companyType,
     String resultAccountNumber,
     String resultAccountName,
-    int result,
+    BigDecimal result,
     String debitAccountNumber,
     String creditAccountNumber,
-    int amount,
+    BigDecimal amount,
     boolean alreadyBooked
 ) {
 }

@@ -19,7 +19,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | --- | --- | --- |
 | 1a | Frontend laser resultat- och balansrapport fran `/v2/...` och visar oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
 | 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok raknar och visar exakta oren. | Klart pa branch `feat/ore-steg1b-moms-grundbok`. |
-| 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Testdata med oren ger exakta summor i alla rapporter och exporter. |
+| 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | En verifikation med oren kan sparas, balanseras och lasas efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Varje flode bokfor oren exakt; `WholeKronaMath.exactRatio` behovs inte langre. |
 | 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | API-kontrakt i oren for alla skrivvagar. |
@@ -62,3 +62,34 @@ stoppa de rapporter som annu raknar i hela kronor.
 - Backend: `GET /journal-entries` laddar verifikatets underlag i samma fraga.
   Tidigare gav listan 500 sa snart ett manuellt verifikat hade underlag,
   eftersom underlaget laddades lat efter att transaktionen stangts.
+
+## Steg 1c: vad som andrats
+
+- Resultat-, balans-, saldobalans- och huvudboksrapporten, verifikations-
+  kontrollen, revisionssparet, kontoteckenkontrollen, SIE-exporten och
+  SIE-kvittot summerar i `long` oren. I JSON och CSV visas beloppen som kronor
+  med tva decimaler (`1250.50`); faltnamnen ar oforandrade. For hela kronor ar
+  JSON-vardet detsamma som tidigare, medan CSV nu skriver `1250.00` i stallet
+  for `1250`.
+- Omvandlingen sker pa ett stalle, `se.cloudshop.money.ReportMoney`. Ingen
+  avrundning sker: `BigDecimal.valueOf(oren, 2)`.
+- SIE-filen skriver `#TRANS`, `#IB`, `#UB` och `#RES` med exakta oren.
+- Kontrollhashar och fingeravtryck (SIE-kvitto, revisionsspar) anvander
+  `ReportMoney.text`, som skriver hela kronor som tidigare (`1250`). Kvitton
+  som skapats fore andringen gar darfor fortfarande att verifiera.
+- Rapporterna stoppas inte langre nar summan overstiger heltalsgransen
+  (cirka 2,1 miljarder kronor); summorna ar exakta.
+- Redovisningspaketet och bokslutskontrollen visar resultat, balans- och
+  saldobalansdifferens och journaldifferens med oren.
+- Bokslutsforhandsvisningen visar arsresultatet med oren. Sjalva
+  bokslutsverifikatet stoppas med 422 om resultatet har oren, eftersom
+  journalen annu bara tar hela kronor (steg 2-3).
+
+Kvar till senare steg:
+
+- Den gamla momsrapporten (`/vat-report`), momskontrollen och momsdelen av
+  redovisningspaketet stoppas fortfarande vid oren. De hor ihop med
+  momsdeklarationen i hela kronor och oresutjamningen i steg 3.
+- Kund- och leverantorsreskontra, bankavstamning och fakturaexport stoppas
+  fortfarande vid oren. De bygger pa affarsdokumenten i steg 4. Darfor
+  stoppas aven redovisningspaketet och periodlasningen om dessa delar har oren.

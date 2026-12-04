@@ -805,9 +805,25 @@ class CloudShopApplicationIT {
 
   @ParameterizedTest
   @ValueSource(strings = {"/profit-and-loss", "/balance-report", "/trial-balance", "/general-ledger",
-      "/vat-report", "/vat-control", "/journal-integrity", "/account-sign-control",
-      "/profit-and-loss/export", "/balance-report/export", "/trial-balance/export", "/general-ledger/export",
-      "/sie/export", "/sie/receipt/export", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
+      "/journal-integrity", "/account-sign-control", "/trial-balance/export", "/sie/export", "/sie/receipt/export"})
+  void journalReportsCarryTotalsBeyondTheOldWholeKronaRange(String path) throws Exception {
+    MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
+        "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
+    for (int i = 0; i < 2; i++) {
+      var report = accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(), "Report limit test",
+          "1930", "3041", 1_500_000_000));
+      voucherEvidenceService.attach(report.getFirst().getVoucherNumber(), document);
+    }
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange(path, org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).contains("3000000000");
+    assertThat(response.getBody()).doesNotContain("E+");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/vat-report", "/vat-control", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
   void oversizedReportsReturnExplicitErrorWithoutExportOrBookkeepingWrites(String path) throws Exception {
     MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
         "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));

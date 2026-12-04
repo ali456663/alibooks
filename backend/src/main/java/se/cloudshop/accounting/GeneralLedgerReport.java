@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -10,7 +11,7 @@ public record GeneralLedgerReport(
     List<GeneralLedgerAccount> accounts,
     int accountCount,
     int entryCount,
-    int periodDebitTotal,
-    int periodCreditTotal
+    BigDecimal periodDebitTotal,
+    BigDecimal periodCreditTotal
 ) {
 }

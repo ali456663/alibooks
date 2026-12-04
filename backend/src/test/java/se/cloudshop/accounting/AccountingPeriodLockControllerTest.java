@@ -74,8 +74,8 @@ class AccountingPeriodLockControllerTest {
             500,
             "Late bookkeeping example"
         )),
-        0,
-        0,
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
         0,
         0,
         0,

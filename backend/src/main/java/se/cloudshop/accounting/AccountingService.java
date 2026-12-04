@@ -1511,10 +1511,10 @@ public class AccountingService {
         .stream()
         .map(this::toReportLine)
         .toList();
-    int totalRevenue = reportAmount(revenue.stream().mapToLong(ReportLine::amount).sum());
-    int totalExpenses = reportAmount(expenses.stream().mapToLong(ReportLine::amount).sum());
+    BigDecimal totalRevenue = sumAmounts(revenue);
+    BigDecimal totalExpenses = sumAmounts(expenses);
 
-    return new ProfitAndLossReport(periodFrom, periodTo, revenue, expenses, totalRevenue, totalExpenses, reportAmount((long) totalRevenue - totalExpenses));
+    return new ProfitAndLossReport(periodFrom, periodTo, revenue, expenses, totalRevenue, totalExpenses, totalRevenue.subtract(totalExpenses));
   }
 
   public BalanceReport createBalanceReport() {
@@ -1531,19 +1531,19 @@ public class AccountingService {
     LocalDate yearStart = LocalDate.of(year, 1, 1);
     // Booked annual result vouchers (8999) net closed years to zero, so these
     // results are only the parts that have not been moved to equity yet.
-    int unclosedPriorYearsResult = createProfitAndLossReport(null, yearStart.minusDays(1)).result();
-    int result = createProfitAndLossReport(yearStart, asOfDate).result();
+    BigDecimal unclosedPriorYearsResult = createProfitAndLossReport(null, yearStart.minusDays(1)).result();
+    BigDecimal result = createProfitAndLossReport(yearStart, asOfDate).result();
 
     liabilitiesAndEquity = new java.util.ArrayList<>(liabilitiesAndEquity);
-    if (unclosedPriorYearsResult != 0) {
+    if (unclosedPriorYearsResult.signum() != 0) {
       liabilitiesAndEquity.add(unclosedPriorYearsResultLine(unclosedPriorYearsResult));
     }
-    if (result != 0) {
+    if (result.signum() != 0) {
       liabilitiesAndEquity.add(yearResultLine(result));
     }
 
-    int totalAssets = reportAmount(assets.stream().mapToLong(ReportLine::amount).sum());
-    int totalLiabilitiesAndEquity = reportAmount(liabilitiesAndEquity.stream().mapToLong(ReportLine::amount).sum());
+    BigDecimal totalAssets = sumAmounts(assets);
+    BigDecimal totalLiabilitiesAndEquity = sumAmounts(liabilitiesAndEquity);
 
     return new BalanceReport(
         asOfDate,
@@ -1551,7 +1551,7 @@ public class AccountingService {
         liabilitiesAndEquity,
         totalAssets,
         totalLiabilitiesAndEquity,
-        reportAmount((long) totalAssets - totalLiabilitiesAndEquity)
+        totalAssets.subtract(totalLiabilitiesAndEquity)
     );
   }
 
@@ -1563,9 +1563,9 @@ public class AccountingService {
     String companyType = settingsService.getSettings().getCompanyType();
     Account resultAccount = annualResultAccount(companyType);
     ProfitAndLossReport profitAndLossReport = createProfitAndLossReport(periodFrom, periodTo);
-    int result = profitAndLossReport.result();
-    int amount = Math.abs(result);
-    boolean profit = result > 0;
+    BigDecimal result = profitAndLossReport.result();
+    BigDecimal amount = result.abs();
+    boolean profit = result.signum() > 0;
 
     return new AnnualResultVoucherPreview(
         normalizedYear,
@@ -1600,9 +1600,11 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Annual result voucher already exists for " + preview.year() + ".");
     }
 
-    if (preview.amount() <= 0) {
+    if (preview.amount().signum() <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Year result is 0 SEK. No annual result voucher is needed.");
     }
+    // Journal rows are still whole kronor until the journal core takes ore (plan step 2-3).
+    int amount = reportAccountingWholeKrona(preview.amount().movePointRight(2).longValueExact(), "årsresultatet");
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("BR");
     String description = annualResultDescription(preview.year());
@@ -1610,7 +1612,7 @@ public class AccountingService {
         null,
         account(preview.debitAccountNumber()),
         voucherNumber,
-        preview.amount(),
+        amount,
         0,
         description,
         preview.voucherDate()
@@ -1620,7 +1622,7 @@ public class AccountingService {
         account(preview.creditAccountNumber()),
         voucherNumber,
         0,
-        preview.amount(),
+        amount,
         description,
         preview.voucherDate()
     ));
@@ -1638,21 +1640,21 @@ public class AccountingService {
         .entrySet()
         .stream()
         .map(entry -> toTrialBalanceLine(entry, periodFrom, periodTo))
-        .filter(line -> line.openingDebit() != 0
-            || line.openingCredit() != 0
-            || line.periodDebit() != 0
-            || line.periodCredit() != 0
-            || line.closingDebit() != 0
-            || line.closingCredit() != 0)
+        .filter(line -> line.openingDebit().signum() != 0
+            || line.openingCredit().signum() != 0
+            || line.periodDebit().signum() != 0
+            || line.periodCredit().signum() != 0
+            || line.closingDebit().signum() != 0
+            || line.closingCredit().signum() != 0)
         .sorted(Comparator.comparing(TrialBalanceLine::accountNumber))
         .toList();
 
-    int openingDebitTotal = reportAmount(lines.stream().mapToLong(TrialBalanceLine::openingDebit).sum());
-    int openingCreditTotal = reportAmount(lines.stream().mapToLong(TrialBalanceLine::openingCredit).sum());
-    int periodDebitTotal = reportAmount(lines.stream().mapToLong(TrialBalanceLine::periodDebit).sum());
-    int periodCreditTotal = reportAmount(lines.stream().mapToLong(TrialBalanceLine::periodCredit).sum());
-    int closingDebitTotal = reportAmount(lines.stream().mapToLong(TrialBalanceLine::closingDebit).sum());
-    int closingCreditTotal = reportAmount(lines.stream().mapToLong(TrialBalanceLine::closingCredit).sum());
+    BigDecimal openingDebitTotal = sum(lines, TrialBalanceLine::openingDebit);
+    BigDecimal openingCreditTotal = sum(lines, TrialBalanceLine::openingCredit);
+    BigDecimal periodDebitTotal = sum(lines, TrialBalanceLine::periodDebit);
+    BigDecimal periodCreditTotal = sum(lines, TrialBalanceLine::periodCredit);
+    BigDecimal closingDebitTotal = sum(lines, TrialBalanceLine::closingDebit);
+    BigDecimal closingCreditTotal = sum(lines, TrialBalanceLine::closingCredit);
 
     return new TrialBalanceReport(
         periodFrom,
@@ -1664,7 +1666,7 @@ public class AccountingService {
         periodCreditTotal,
         closingDebitTotal,
         closingCreditTotal,
-        closingDebitTotal - closingCreditTotal
+        closingDebitTotal.subtract(closingCreditTotal)
     );
   }
 
@@ -1769,13 +1771,15 @@ public class AccountingService {
         .entrySet()
         .stream()
         .map(entry -> toGeneralLedgerAccount(entry.getKey(), entry.getValue(), periodFrom, periodTo))
-        .filter(account -> account.openingBalance() != 0 || account.periodDebit() != 0 || account.periodCredit() != 0)
+        .filter(account -> account.openingBalance().signum() != 0
+            || account.periodDebit().signum() != 0
+            || account.periodCredit().signum() != 0)
         .sorted(Comparator.comparing(GeneralLedgerAccount::accountNumber))
         .toList();
 
     int entryCount = Math.toIntExact(accounts.stream().mapToLong(account -> account.entries().size()).sum());
-    int periodDebitTotal = reportAmount(accounts.stream().mapToLong(GeneralLedgerAccount::periodDebit).sum());
-    int periodCreditTotal = reportAmount(accounts.stream().mapToLong(GeneralLedgerAccount::periodCredit).sum());
+    BigDecimal periodDebitTotal = sum(accounts, GeneralLedgerAccount::periodDebit);
+    BigDecimal periodCreditTotal = sum(accounts, GeneralLedgerAccount::periodCredit);
 
     return new GeneralLedgerReport(
         periodFrom,
@@ -2198,14 +2202,14 @@ public class AccountingService {
     List<AccountantPackageItem> items = new ArrayList<>();
     items.add(new AccountantPackageItem(
         "Resultat och balans",
-        balanceReport.difference() == 0 ? "ok" : "critical",
-        "Resultat " + profitAndLossReport.result() + " SEK, balansdifferens " + balanceReport.difference() + " SEK.",
+        balanceReport.difference().signum() == 0 ? "ok" : "critical",
+        "Resultat " + ReportMoney.text(profitAndLossReport.result()) + " SEK, balansdifferens " + ReportMoney.text(balanceReport.difference()) + " SEK.",
         "/profit-and-loss/export och /balance-report/export"
     ));
     items.add(new AccountantPackageItem(
         "Saldobalans",
-        trialBalanceReport.difference() == 0 ? "ok" : "critical",
-        "Saldobalans differens " + trialBalanceReport.difference() + " SEK.",
+        trialBalanceReport.difference().signum() == 0 ? "ok" : "critical",
+        "Saldobalans differens " + ReportMoney.text(trialBalanceReport.difference()) + " SEK.",
         "/trial-balance/export"
     ));
     items.add(new AccountantPackageItem(
@@ -2605,12 +2609,12 @@ public class AccountingService {
     items.add(archiveItem(
         "reports",
         "Resultat, balans och saldobalans",
-        balanceReport.difference() != 0 || trialBalanceReport.difference() != 0 ? "critical" : "ok",
-        "Resultat " + profitAndLossReport.result() + " SEK",
-        balanceReport.difference() != 0
-            ? "Balansrapporten har differens " + balanceReport.difference() + " SEK."
-            : trialBalanceReport.difference() != 0
-                ? "Saldobalansen har differens " + trialBalanceReport.difference() + " SEK."
+        balanceReport.difference().signum() != 0 || trialBalanceReport.difference().signum() != 0 ? "critical" : "ok",
+        "Resultat " + ReportMoney.text(profitAndLossReport.result()) + " SEK",
+        balanceReport.difference().signum() != 0
+            ? "Balansrapporten har differens " + ReportMoney.text(balanceReport.difference()) + " SEK."
+            : trialBalanceReport.difference().signum() != 0
+                ? "Saldobalansen har differens " + ReportMoney.text(trialBalanceReport.difference()) + " SEK."
                 : "Resultatrapport, balansrapport och saldobalans kan arkiveras.",
         "/profit-and-loss/export, /balance-report/export och /trial-balance/export"
     ));
@@ -3068,7 +3072,7 @@ public class AccountingService {
             && entry.getVoucherDate().isBefore(periodFrom))
         .mapToLong(entry -> Math.subtractExact(entry.getDebitMinorValue(), entry.getCreditMinorValue()))
         .reduce(0L, Math::addExact);
-    int openingBalance = reportAccountingWholeKrona(openingBalanceMinor, "huvudbokens ingående saldo");
+    BigDecimal openingBalance = ReportMoney.kronor(openingBalanceMinor);
     List<JournalEntry> periodEntries = accountEntries.stream()
         .filter(entry -> isWithinPeriod(entry.getVoucherDate(), periodFrom, periodTo))
         .toList();
@@ -3078,17 +3082,17 @@ public class AccountingService {
     long periodCreditMinor = periodEntries.stream()
         .mapToLong(JournalEntry::getCreditMinorValue)
         .reduce(0L, Math::addExact);
-    int periodDebit = reportAccountingWholeKrona(periodDebitMinor, "huvudbokens perioddebet");
-    int periodCredit = reportAccountingWholeKrona(periodCreditMinor, "huvudbokens periodkredit");
+    BigDecimal periodDebit = ReportMoney.kronor(periodDebitMinor);
+    BigDecimal periodCredit = ReportMoney.kronor(periodCreditMinor);
 
     List<GeneralLedgerEntry> ledgerEntries = new ArrayList<>();
     long runningBalanceMinor = openingBalanceMinor;
     for (JournalEntry entry : periodEntries) {
       runningBalanceMinor = Math.addExact(runningBalanceMinor,
           Math.subtractExact(entry.getDebitMinorValue(), entry.getCreditMinorValue()));
-      int runningBalance = reportAccountingWholeKrona(runningBalanceMinor, "huvudbokens löpande saldo");
-      int debit = reportAccountingWholeKrona(entry.getDebitMinorValue(), "huvudbokens debetpost");
-      int credit = reportAccountingWholeKrona(entry.getCreditMinorValue(), "huvudbokens kreditpost");
+      BigDecimal runningBalance = ReportMoney.kronor(runningBalanceMinor);
+      BigDecimal debit = ReportMoney.kronor(entry.getDebitMinorValue());
+      BigDecimal credit = ReportMoney.kronor(entry.getCreditMinorValue());
       ledgerEntries.add(new GeneralLedgerEntry(
           entry.getId(),
           entry.getVoucherDate(),
@@ -3107,7 +3111,7 @@ public class AccountingService {
           entry.getIntegrityHash()
       ));
     }
-    int closingBalance = reportAccountingWholeKrona(runningBalanceMinor, "huvudbokens utgående saldo");
+    BigDecimal closingBalance = ReportMoney.kronor(runningBalanceMinor);
 
     return new GeneralLedgerAccount(
         accountNumber,
@@ -3130,7 +3134,7 @@ public class AccountingService {
             && journalEntry.getVoucherDate().isBefore(periodFrom))
         .mapToLong(journalEntry -> Math.subtractExact(journalEntry.getDebitMinorValue(), journalEntry.getCreditMinorValue()))
         .reduce(0L, Math::addExact);
-    int openingBalance = reportAccountingWholeKrona(openingBalanceMinor, "saldobalansens ingående saldo");
+    BigDecimal openingBalance = ReportMoney.kronor(openingBalanceMinor);
     long periodDebitMinor = entries.stream()
         .filter(journalEntry -> isWithinPeriod(journalEntry.getVoucherDate(), periodFrom, periodTo))
         .mapToLong(JournalEntry::getDebitMinorValue)
@@ -3139,11 +3143,10 @@ public class AccountingService {
         .filter(journalEntry -> isWithinPeriod(journalEntry.getVoucherDate(), periodFrom, periodTo))
         .mapToLong(JournalEntry::getCreditMinorValue)
         .reduce(0L, Math::addExact);
-    int periodDebit = reportAccountingWholeKrona(periodDebitMinor, "saldobalansens perioddebet");
-    int periodCredit = reportAccountingWholeKrona(periodCreditMinor, "saldobalansens periodkredit");
-    int closingBalance = reportAccountingWholeKrona(
-        Math.subtractExact(Math.addExact(openingBalanceMinor, periodDebitMinor), periodCreditMinor),
-        "saldobalansens utgående saldo");
+    BigDecimal periodDebit = ReportMoney.kronor(periodDebitMinor);
+    BigDecimal periodCredit = ReportMoney.kronor(periodCreditMinor);
+    BigDecimal closingBalance = ReportMoney.kronor(
+        Math.subtractExact(Math.addExact(openingBalanceMinor, periodDebitMinor), periodCreditMinor));
 
     return new TrialBalanceLine(
         parts[0],
@@ -3157,28 +3160,35 @@ public class AccountingService {
     );
   }
 
-  private int debitSide(int balance) {
-    return Math.max(balance, 0);
+  private BigDecimal debitSide(BigDecimal balance) {
+    return balance.signum() > 0 ? balance : BigDecimal.ZERO.setScale(2);
   }
 
-  private int creditSide(int balance) {
-    return Math.max(-balance, 0);
+  private BigDecimal creditSide(BigDecimal balance) {
+    return balance.signum() < 0 ? balance.negate() : BigDecimal.ZERO.setScale(2);
+  }
+
+  private static BigDecimal sumAmounts(List<ReportLine> lines) {
+    return sum(lines, ReportLine::amount);
+  }
+
+  // BigDecimal addition is exact, so totals of two-decimal amounts never round.
+  private static <T> BigDecimal sum(List<T> rows, java.util.function.Function<T, BigDecimal> amount) {
+    return rows.stream().map(amount).reduce(BigDecimal.ZERO.setScale(2), BigDecimal::add);
   }
 
   private ReportLine toReportLine(Map.Entry<String, Long> entry) {
     String[] parts = entry.getKey().split("\\|", 2);
-    return new ReportLine(parts[0], parts[1], reportAccountingWholeKrona(entry.getValue(), "rapportens kontosaldo"));
+    return new ReportLine(parts[0], parts[1], ReportMoney.kronor(entry.getValue()));
   }
 
   private long accountingReportMovementMinor(JournalEntry entry, boolean creditPositive, String field) {
-    long movementMinor = creditPositive
+    return creditPositive
         ? journalMovementMinor(entry)
         : Math.negateExact(journalMovementMinor(entry));
-    reportAccountingWholeKrona(movementMinor, field);
-    return movementMinor;
   }
 
-  private ReportLine yearResultLine(int result) {
+  private ReportLine yearResultLine(BigDecimal result) {
     String companyType = settingsService.getSettings().getCompanyType();
 
     if ("LIMITED_COMPANY".equals(companyType)) {
@@ -3188,7 +3198,7 @@ public class AccountingService {
     return new ReportLine("2019", "Arets resultat", result);
   }
 
-  private ReportLine unclosedPriorYearsResultLine(int result) {
+  private ReportLine unclosedPriorYearsResultLine(BigDecimal result) {
     String companyType = settingsService.getSettings().getCompanyType();
     String accountNumber = "LIMITED_COMPANY".equals(companyType) ? "2098" : "2010";
     return new ReportLine(accountNumber, BalanceMinorService.UNCLOSED_PRIOR_YEARS_LABEL, result);
