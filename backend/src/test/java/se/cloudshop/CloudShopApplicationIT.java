@@ -487,6 +487,33 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void ownerTransactionWithOreIsStoredAndBookedExactly() throws Exception {
+    var created = http.postForEntity("/owner-transactions", jsonRequest("{\"type\":\"withdrawal\",\"date\":\""
+        + LocalDate.now() + "\",\"amount\":1234.56,\"description\":\"Eget uttag\"}"), String.class);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    long id = new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.getBody()).get("id").asLong();
+    assertThat(jdbc.queryForMap("SELECT amount, amount_minor FROM owner_transactions WHERE id = ?", id))
+        .containsEntry("amount", new java.math.BigDecimal("1234.56"))
+        .containsEntry("amount_minor", 123456L);
+
+    var booked = http.postForEntity("/owner-transactions/" + id + "/book", jsonRequest("{}"), String.class);
+    assertThat(booked.getStatusCode()).isEqualTo(HttpStatus.OK);
+    String voucherNumber = jdbc.queryForObject("SELECT voucher_number FROM owner_transactions WHERE id = ?", String.class, id);
+    assertThat(jdbc.queryForObject("SELECT SUM(debit_minor) FROM journal_entries WHERE voucher_number = ?",
+        Long.class, voucherNumber)).isEqualTo(123456L);
+    assertThat(jdbc.queryForObject("SELECT SUM(credit_minor) FROM journal_entries WHERE voucher_number = ?",
+        Long.class, voucherNumber)).isEqualTo(123456L);
+
+    for (String amount : List.of("12.345", "\"12\"", "0", "-1")) {
+      var refused = http.postForEntity("/owner-transactions", jsonRequest("{\"type\":\"deposit\",\"date\":\""
+          + LocalDate.now() + "\",\"amount\":" + amount + "}"), String.class);
+      assertThat(refused.getStatusCode()).as(amount).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+    assertThatThrownBy(() -> jdbc.update("UPDATE owner_transactions SET amount_minor = 123455 WHERE id = ?", id))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  }
+
+  @Test
   void sieVoucherWithOreIsBookedExactlyWithDocument() {
     // Same request shape as the SIE import in the frontend: kronor with ore as a JSON number.
     String request = "{\"voucherDate\":\"" + LocalDate.now()

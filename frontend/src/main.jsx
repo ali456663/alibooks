@@ -8,7 +8,7 @@ import { formatMinorAmount } from "./lib/minor-money.js";
 import { addMoney, formatKronor, normalizeJournalEntries, parseOreInput, toMinor } from "./lib/journal-money.js";
 import SubledgerControl from "./components/ui/SubledgerControl.jsx";
 import BankJournalLink from "./components/ui/BankJournalLink.jsx";
-import { parseWholeSekInput, verifiedSieLines } from "./lib/import-money.js";
+import { verifiedSieLines } from "./lib/import-money.js";
 import { analyzeSieText } from "./lib/sie-analysis.js";
 import { parseBankCsv, splitCsvLine } from "./lib/bank-csv.js";
 import { identifyBankRows, bankRowPayload, bankPaymentPayload, bankRequest, uniqueBankInvoice } from "./lib/bank-booking.js";
@@ -4258,7 +4258,7 @@ function App() {
   }
 
   function fixedAssetNetCost(asset) {
-    return Math.max(0, Number(asset.purchaseAmount || 0) - Number(asset.vatAmount || 0));
+    return Math.max(0, addMoney(asset.purchaseAmount || 0, -(asset.vatAmount || 0)));
   }
 
   function fixedAssetUsefulLife(asset) {
@@ -4288,7 +4288,7 @@ function App() {
   }
 
   function fixedAssetBookValue(asset) {
-    return Math.max(0, fixedAssetNetCost(asset) - fixedAssetAccumulatedDepreciation(asset));
+    return Math.max(0, addMoney(fixedAssetNetCost(asset), -fixedAssetAccumulatedDepreciation(asset)));
   }
 
   function fixedAssetStatusLabel(status) {
@@ -4302,8 +4302,10 @@ function App() {
     setFixedAssetMessage("");
     setError("");
 
-    const purchaseAmount = parseWholeSekInput(fixedAssetPurchaseAmount);
-    const vatAmount = parseWholeSekInput(fixedAssetVatAmount);
+    const purchaseMinor = parseOreInput(fixedAssetPurchaseAmount);
+    const vatMinor = parseOreInput(fixedAssetVatAmount);
+    const purchaseAmount = purchaseMinor === null ? null : purchaseMinor / 100;
+    const vatAmount = vatMinor === null ? null : vatMinor / 100;
 
     if (!fixedAssetName.trim()) {
       setFixedAssetMessage(language === "sv" ? "Skriv namn pa tillgangen." : "Enter asset name.");
@@ -4321,7 +4323,7 @@ function App() {
       purchaseDate: fixedAssetPurchaseDate,
       purchaseAmount,
       vatAmount,
-      netCost: Math.max(0, purchaseAmount - vatAmount),
+      netCost: Math.max(0, addMoney(purchaseAmount, -vatAmount)),
       usefulLifeYears: Math.max(1, Number(fixedAssetUsefulLifeYears || 1)),
       assetAccount: fixedAssetAssetAccount || "1220",
       depreciationAccount: fixedAssetDepreciationAccount || "7830",
@@ -4461,12 +4463,14 @@ function App() {
     setOwnerTransactionMessage("");
     setError("");
 
-    const amount = parseWholeSekInput(ownerTransactionAmount);
+    const amountMinor = parseOreInput(ownerTransactionAmount);
 
-    if (amount === null) {
-      setOwnerTransactionMessage(language === "sv" ? "Beloppet maste anges i hela kronor tills ore-stod ar klart." : "Amount must be entered in whole SEK until minor-unit support is complete.");
+    if (amountMinor === null) {
+      setOwnerTransactionMessage(language === "sv" ? "Ange beloppet i kronor med hogst tva decimaler." : "Enter the amount in SEK with at most two decimals.");
       return;
     }
+    // Kronor with at most two decimals taken from exact ore; never rounded.
+    const amount = amountMinor / 100;
 
     if (amount <= 0) {
       setOwnerTransactionMessage(language === "sv" ? "Beloppet maste vara storre an 0." : "Amount must be greater than 0.");
@@ -8636,7 +8640,8 @@ function App() {
 
   function addPeriodizationItem(event) {
     event.preventDefault();
-    const amount = parseWholeSekInput(periodizationAmount);
+    const periodizationMinor = parseOreInput(periodizationAmount);
+    const amount = periodizationMinor === null ? null : periodizationMinor / 100;
 
     if (!periodizationDescription.trim()) {
       setPeriodizationMessage(language === "sv" ? "Skriv en beskrivning for justeringen." : "Enter a description for the adjustment.");
@@ -8644,7 +8649,7 @@ function App() {
     }
 
     if (amount === null) {
-      setPeriodizationMessage(language === "sv" ? "Beloppet maste anges i hela kronor tills ore-stod ar klart." : "Amount must be entered in whole SEK until minor-unit support is complete.");
+      setPeriodizationMessage(language === "sv" ? "Ange beloppet i kronor med hogst tva decimaler." : "Enter the amount in SEK with at most two decimals.");
       return;
     }
 
@@ -16607,19 +16612,19 @@ function App() {
   const fixedAssetBookValueTotal = fixedAssets.reduce((sum, asset) => sum + fixedAssetBookValue(asset), 0);
   const ownerDepositTotal = ownerTransactions
     .filter((transaction) => transaction.type === "deposit")
-    .reduce((sum, transaction) => sum + (transaction.amount || 0), 0);
+    .reduce((sum, transaction) => addMoney(sum, transaction.amount || 0), 0);
   const ownerWithdrawalTotal = ownerTransactions
     .filter((transaction) => transaction.type === "withdrawal")
-    .reduce((sum, transaction) => sum + (transaction.amount || 0), 0);
+    .reduce((sum, transaction) => addMoney(sum, transaction.amount || 0), 0);
   const ownerTaxPaymentTotal = ownerTransactions
     .filter((transaction) => transaction.type === "taxPayment")
-    .reduce((sum, transaction) => sum + (transaction.amount || 0), 0);
-  const ownerNetContribution = ownerDepositTotal - ownerWithdrawalTotal;
+    .reduce((sum, transaction) => addMoney(sum, transaction.amount || 0), 0);
+  const ownerNetContribution = addMoney(ownerDepositTotal, -ownerWithdrawalTotal);
   const ownerPreparedCount = ownerTransactions.filter((transaction) => transaction.status === "prepared").length;
   const ownerBookedCount = ownerTransactions.filter((transaction) => transaction.status === "booked").length;
   const ownerSafeWithdrawalEstimate = Math.max(0, cashOpeningBalance - Math.max(vatPeriodToPay, 0) - cashflowExpenseReserve);
   const ownerSelectedRule = ownerTransactionAccounts(ownerTransactionType);
-  const ownerDraftAmount = Math.max(0, Math.round(Number(ownerTransactionAmount || 0)));
+  const ownerDraftAmount = Math.max(0, (parseOreInput(ownerTransactionAmount) || 0) / 100);
   const ownerDraftRemainingAfterWithdrawal = ownerTransactionType === "withdrawal"
     ? ownerSafeWithdrawalEstimate - ownerDraftAmount
     : ownerSafeWithdrawalEstimate;
@@ -31549,11 +31554,11 @@ function App() {
                 </label>
                 <label>
                   {language === "sv" ? "Totalbelopp inkl. moms" : "Total incl. VAT"}
-                  <input type="number" value={fixedAssetPurchaseAmount} onChange={(event) => setFixedAssetPurchaseAmount(event.target.value)} placeholder="25000" />
+                  <input type="number" step="0.01" value={fixedAssetPurchaseAmount} onChange={(event) => setFixedAssetPurchaseAmount(event.target.value)} placeholder="25000" />
                 </label>
                 <label>
                   {t.vat}
-                  <input type="number" value={fixedAssetVatAmount} onChange={(event) => setFixedAssetVatAmount(event.target.value)} placeholder="5000" />
+                  <input type="number" step="0.01" value={fixedAssetVatAmount} onChange={(event) => setFixedAssetVatAmount(event.target.value)} placeholder="5000" />
                 </label>
                 <label>
                   {language === "sv" ? "Ekonomisk livslangd" : "Useful life"}
@@ -31714,7 +31719,7 @@ function App() {
                 </label>
                 <label>
                   {t.amount}
-                  <input type="number" min="1" value={ownerTransactionAmount} onChange={(event) => setOwnerTransactionAmount(event.target.value)} placeholder="5000" />
+                  <input type="number" min="0.01" step="0.01" value={ownerTransactionAmount} onChange={(event) => setOwnerTransactionAmount(event.target.value)} placeholder="5000" />
                 </label>
                 <label>
                   {language === "sv" ? "Referens" : "Reference"}
@@ -31785,7 +31790,7 @@ function App() {
                     </div>
                     <div className="owner-equity-amount-box">
                       <span>{language === "sv" ? "Belopp" : "Amount"}</span>
-                      <strong>{transaction.amount} SEK</strong>
+                      <strong>{formatKronor(transaction.amount)}</strong>
                       <small>{t.debit}: {transaction.debitAccount}</small>
                       <small>{t.credit}: {transaction.creditAccount}</small>
                     </div>
@@ -40009,7 +40014,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
-                  step="1"
+                  step="0.01"
                   value={periodizationAmount}
                   onChange={(event) => setPeriodizationAmount(event.target.value)}
                   placeholder="1000"

@@ -1,5 +1,7 @@
 package se.cloudshop.accounting;
 
+import se.cloudshop.money.RequestMoney;
+
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,23 +59,27 @@ public class OwnerTransactionController {
     if (request == null || request.date() == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction date is required.");
     }
-    if (request.amount() <= 0) {
+    long amountMinor = RequestMoney.minor(request.amount(), "Owner transaction amount");
+    if (amountMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction amount must be greater than zero.");
+    }
+    if (amountMinor > Integer.MAX_VALUE * 100L) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction amount exceeds the supported range.");
     }
 
     accountingService.requireUnlockedAccountingDate(request.date());
     OwnerTransactionAccounts accounts = accountsFor(type);
-    OwnerTransaction transaction = ownerTransactionRepository.save(new OwnerTransaction(
+    OwnerTransaction transaction = ownerTransactionRepository.save(OwnerTransaction.ofMinor(
         type,
         request.date(),
-        request.amount(),
+        amountMinor,
         clean(request.description()).isBlank() ? defaultDescription(type) : clean(request.description()),
         clean(request.reference()),
         accounts.debitAccount(),
         accounts.creditAccount()
     ));
 
-    auditService.record("owner_equity", "owner_transaction", transaction.getId(), "created", transaction.getReference(), "Owner transaction created", transaction.getAmount(), authorizationHeader);
+    auditService.record("owner_equity", "owner_transaction", transaction.getId(), "created", transaction.getReference(), "Owner transaction created" + RequestMoney.exactNote(transaction.getAmountMinorValue()), RequestMoney.auditKronor(transaction.getAmountMinorValue()), authorizationHeader);
     return transaction;
   }
 
@@ -98,7 +104,7 @@ public class OwnerTransactionController {
     }
     transaction.updateStatus(status);
     OwnerTransaction savedTransaction = ownerTransactionRepository.save(transaction);
-    auditService.record("owner_equity", "owner_transaction", savedTransaction.getId(), "status_updated", status, "Owner transaction status updated", savedTransaction.getAmount(), authorizationHeader);
+    auditService.record("owner_equity", "owner_transaction", savedTransaction.getId(), "status_updated", status, "Owner transaction status updated" + RequestMoney.exactNote(savedTransaction.getAmountMinorValue()), RequestMoney.auditKronor(savedTransaction.getAmountMinorValue()), authorizationHeader);
     return savedTransaction;
   }
 
@@ -120,7 +126,7 @@ public class OwnerTransactionController {
     String voucherNumber = entries.isEmpty() ? "" : entries.get(0).getVoucherNumber();
     transaction.markBooked(voucherNumber);
     OwnerTransaction savedTransaction = ownerTransactionRepository.save(transaction);
-    auditService.record("owner_equity", "owner_transaction", savedTransaction.getId(), "booked", voucherNumber, "Owner transaction booked", savedTransaction.getAmount(), authorizationHeader);
+    auditService.record("owner_equity", "owner_transaction", savedTransaction.getId(), "booked", voucherNumber, "Owner transaction booked" + RequestMoney.exactNote(savedTransaction.getAmountMinorValue()), RequestMoney.auditKronor(savedTransaction.getAmountMinorValue()), authorizationHeader);
     return savedTransaction;
   }
 
@@ -139,7 +145,7 @@ public class OwnerTransactionController {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Booked owner transactions cannot be deleted. Create a correction instead.");
     }
     ownerTransactionRepository.delete(transaction);
-    auditService.record("owner_equity", "owner_transaction", id, "deleted", transaction.getReference(), "Owner transaction deleted", transaction.getAmount(), authorizationHeader);
+    auditService.record("owner_equity", "owner_transaction", id, "deleted", transaction.getReference(), "Owner transaction deleted" + RequestMoney.exactNote(transaction.getAmountMinorValue()), RequestMoney.auditKronor(transaction.getAmountMinorValue()), authorizationHeader);
   }
 
   private String normalizeType(String type) {

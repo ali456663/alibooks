@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseWholeSekInput, parseSekMinor, bankRowAmount, verifiedSieLines } from "../frontend/src/lib/import-money.js";
+import { parseOreInput } from "../frontend/src/lib/journal-money.js";
+import { parseSekMinor, bankRowAmount, verifiedSieLines } from "../frontend/src/lib/import-money.js";
 import { parseBankCsv } from "../frontend/src/lib/bank-csv.js";
 import { analyzeSieText } from "../frontend/src/lib/sie-analysis.js";
 
@@ -10,12 +11,14 @@ for (const [input, expected] of [["0,01", 1n], ["-0.01", -1n], ["1 234,56 SEK", 
 for (const input of ["", "abc", "12foo34", "1e3", "1,234", "1.234,56", "1 23", "12.345", "Infinity", "2147483647.01", "--1", null]) {
   test(`reject ambiguous money: ${input}`, () => assert.throws(() => parseSekMinor(input)));
 }
-test("whole SEK form input never rounds decimals", () => {
-  assert.equal(parseWholeSekInput("1250"), 1250);
-  assert.equal(parseWholeSekInput(""), 0);
-  assert.equal(parseWholeSekInput("1250,50"), null);
-  assert.equal(parseWholeSekInput("1250.50"), null);
-  assert.equal(parseWholeSekInput("2147483648"), null);
+test("form input takes ore exactly and never rounds a third decimal", () => {
+  assert.equal(parseOreInput("1250"), 125000);
+  assert.equal(parseOreInput(""), 0);
+  assert.equal(parseOreInput("1250,50"), 125050);
+  assert.equal(parseOreInput("1250.5"), 125050);
+  assert.equal(parseOreInput("1250.505"), null);
+  assert.equal(parseOreInput("-1"), null);
+  assert.equal(parseOreInput("2147483648"), null);
 });
 test("bank rows keep ore exactly since step 4", () => {
   assert.equal(bankRowAmount(["-123,40"], { amountIndex: 0, creditIndex: -1, debitIndex: -1 }), -123.4);

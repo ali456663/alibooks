@@ -127,7 +127,7 @@ const MONEY_COLUMNS = [
   // check below still rejects more than two decimals in any column type.
   ["journal_entries", "debit", "debit_minor", { oreAllowed: true }],
   ["journal_entries", "credit", "credit_minor", { oreAllowed: true }],
-  ["owner_transactions", "amount", "amount_minor"],
+  ["owner_transactions", "amount", "amount_minor", { oreAllowed: true }],
   ["audit_events", "amount", "amount_minor"],
 ];
 

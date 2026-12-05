@@ -68,7 +68,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new RequiredTrigger("audit_events", "audit_events_immutable", "protect_audit_event", 27, false),
       new RequiredTrigger("audit_events", "audit_events_no_truncate", "protect_audit_event", 34, false),
       new RequiredTrigger("owner_transactions", "owner_transactions_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("owner_transactions", "a_owner_transactions_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("owner_transactions", "a_owner_transactions_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("audit_events", "audit_events_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("audit_events", "a_audit_events_money_integrity_guard", "guard_operational_money_integrity")
   );
@@ -106,7 +106,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       // numeric(19,2) since step 2 of the ore migration: ore are exact here.
       new MoneyColumn("journal_entries", "debit", "debit_minor", true),
       new MoneyColumn("journal_entries", "credit", "credit_minor", true),
-      new MoneyColumn("owner_transactions", "amount", "amount_minor"),
+      new MoneyColumn("owner_transactions", "amount", "amount_minor", true),
       new MoneyColumn("audit_events", "amount", "amount_minor")
   );
   private static final List<String> MONEY_TABLES = List.of(
@@ -124,6 +124,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new NumericTable("products", List.of("price", "discount_price")),
       new NumericTable("customer_orders", List.of("ordinary_price", "discount_amount", "net_amount", "vat_amount", "total_amount", "paid_amount", "refunded_amount")),
       new NumericTable("invoice_payments", List.of("amount")),
+      new NumericTable("owner_transactions", List.of("amount")),
       new NumericTable("bank_reconciliation_entries", List.of("amount")));
   private static final List<String> REQUIRED_CHECK_NAMES = requiredCheckNames();
 
@@ -489,7 +490,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'card-numeric-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'invoice-numeric-v1')",
+            + "WHERE migration_key = 'invoice-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'owner-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -654,6 +657,8 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "WHERE migration_key = 'card-numeric-v1') "
               + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
               + "WHERE migration_key = 'invoice-numeric-v1') "
+              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+              + "WHERE migration_key = 'owner-numeric-v1') "
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {

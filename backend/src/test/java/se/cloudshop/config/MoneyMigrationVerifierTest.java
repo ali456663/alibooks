@@ -465,15 +465,15 @@ class MoneyMigrationVerifierTest {
   @Test
   void fractionalLegacyValuesOutsideTheJournalAreStillBlocked() {
     JdbcTemplate jdbcTemplate = verifiableJdbc();
-    when(jdbcTemplate.queryForObject(contains("FROM owner_transactions WHERE amount IS NOT NULL "
-        + "AND CAST(amount AS numeric) <> TRUNC(CAST(amount AS numeric))"), eq(Long.class)))
+    when(jdbcTemplate.queryForObject(contains("FROM vat_filings WHERE output_vat IS NOT NULL "
+        + "AND CAST(output_vat AS numeric) <> TRUNC(CAST(output_vat AS numeric))"), eq(Long.class)))
         .thenReturn(1L);
 
     MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
 
     org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("owner_transactions.amount");
+        .hasMessageContaining("vat_filings.output_vat");
   }
 
   private static JdbcTemplate verifiableJdbc() {

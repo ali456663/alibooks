@@ -606,7 +606,7 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction is required.");
     }
 
-    if (transaction.getAmount() <= 0) {
+    if (transaction.getAmountMinorValue() <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction amount must be greater than zero.");
     }
 
@@ -637,7 +637,7 @@ public class AccountingService {
         ? "Owner equity transaction"
         : transaction.getDescription().trim();
 
-    long amountMinor = OreMath.kronorToMinor(transaction.getAmount());
+    long amountMinor = transaction.getAmountMinorValue();
     JournalEntry debitEntry = book(null, null, null, account(transaction.getDebitAccount()), voucherNumber,
         amountMinor, 0, description, transaction.getDate());
     JournalEntry creditEntry = book(null, null, null, account(transaction.getCreditAccount()), voucherNumber,
