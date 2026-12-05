@@ -167,3 +167,22 @@ stoppa de rapporter som annu raknar i hela kronor.
   `AccountingService` och frontend-formularen hanterar nu exakta oren.
 - Samtliga 664/664 backend-enhetstester, `check:migrations` (585/585) och
   `check:backend-wiring` passerade.
+
+## Steg 5: full ores-cutover och verifiering (kod klar)
+
+- `db/migrations/001_startup_schema_patch.sql` och `DatabaseSchemaPatch.java`
+  uppdaterar de 4 kvarvarande PostgreSQL-guard-funktionerna
+  (`guard_customer_order_money_integrity`, `guard_customer_payment_money_integrity`,
+  `guard_operational_money_integrity`, `sync_supplier_payment_shadow_fields`)
+  till exakt 2-decimalers validering (`* 100 = TRUNC(* 100)`), sa att riktig
+  PostgreSQL tillater exakta oren men fortsatt blockerar sub-oren,
+  shadow-avvikelser, fel valuta och obalanserade verifikat (markor
+  `minor-unit-authoritative-cutover-v2`, totalt 590/590 idempotenta SQL-satser).
+- `MoneyMigrationVerifier.API_MINOR_UNIT_AUTHORITATIVE` ar nu satt till `true`.
+- `npm run check:release` (inkl. `check:migrations` 590/590, `check:calculations`
+  46/46, `check:evidence` 94/94, `check:backend-wiring`, `vite build` och Chrome
+  `smoke:runtime`) samt alla backend-enhetstester (664/664) passerar med 0 fel.
+- Kvar innan riktiga produktionsdata far foras in: externa go-live-bevis
+  (push till GitHub + gron GitHub Actions, Dockerhub-taggar, RDS-migrering +
+  backup/restore-ovning, EC2-deploy med MFA + `check:live-accounting`, live-test
+  av Stripe/SMTP och redovisningskonsultens granskning av SIE och konto `3740`).

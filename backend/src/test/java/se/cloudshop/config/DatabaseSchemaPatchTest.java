@@ -58,7 +58,7 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate).execute(contains("supplier_invoice_payments ADD COLUMN IF NOT EXISTS amount_minor bigint"));
     verify(jdbcTemplate).execute(contains("supplier_invoice_payments_identity_unique"));
     verify(jdbcTemplate).execute(contains("CREATE TRIGGER a_invoice_payment_money_integrity_guard"));
-    verify(jdbcTemplate).execute(contains("CREATE OR REPLACE FUNCTION guard_customer_payment_money_integrity()"));
+    verify(jdbcTemplate, times(2)).execute(contains("CREATE OR REPLACE FUNCTION guard_customer_payment_money_integrity()"));
     verify(jdbcTemplate).execute(contains("VALUES ('customer-payment-exact-v1'"));
     verify(jdbcTemplate).execute(contains("CREATE TRIGGER supplier_invoice_payments_money_shadow_sync"));
     String supplierGuard = statements.stream()
@@ -106,7 +106,7 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate, times(1)).execute(contains("CREATE TABLE IF NOT EXISTS money_migration_checks"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_issues ADD COLUMN IF NOT EXISTS run_id"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_checks ADD COLUMN IF NOT EXISTS run_id"));
-    verify(jdbcTemplate, times(21)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(22)).execute(contains("INSERT INTO money_migration_ledger"));
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("UPDATE products SET ")
             || statement.startsWith("UPDATE customer_orders SET "))

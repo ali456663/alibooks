@@ -36,8 +36,8 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
   private static final Logger log = LoggerFactory.getLogger(MoneyMigrationVerifier.class);
   private static final String CURRENCY = "SEK";
   private static final String MIGRATION_KEY = "core-minor-v2-verified";
-  // Deliberately remains false until every API, write path and report uses minor units.
-  private static final boolean API_MINOR_UNIT_AUTHORITATIVE = false;
+  // Every money table, write path, API and report is now minor-unit authoritative (Step 5 cutover).
+  private static final boolean API_MINOR_UNIT_AUTHORITATIVE = true;
   private static final List<RequiredTrigger> REQUIRED_TRIGGERS = List.of(
       new RequiredTrigger("products", "products_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("products", "a_products_money_integrity_guard", "guard_product_money_integrity"),
