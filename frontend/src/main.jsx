@@ -5890,16 +5890,18 @@ function App() {
     event.preventDefault();
     setError("");
 
-    const netAmount = Number(expenseNetAmount);
-    const vatAmount = Number(expenseVatAmount);
-    if (!Number.isSafeInteger(netAmount) || netAmount <= 0
-        || !Number.isSafeInteger(vatAmount) || vatAmount < 0
-        || netAmount + vatAmount > 2147483647) {
+    const netAmountMinor = parseSekInputToMinor(expenseNetAmount);
+    const vatAmountMinor = String(expenseVatAmount ?? "").trim() === "" ? 0 : parseSekInputToMinor(expenseVatAmount);
+    if (netAmountMinor == null || netAmountMinor <= 0
+        || vatAmountMinor == null || vatAmountMinor < 0
+        || netAmountMinor + vatAmountMinor > 214748364700) {
       setError(language === "sv"
-        ? "Kostnaden kunde inte sparas. Denna version kraver hela kronor: belopp over noll, moms minst noll och totalt hogst 2147483647 kr. Belopp med oren stods inte annu."
-        : "Expense not saved. This version requires whole SEK: positive net amount, nonnegative VAT and a total at most 2147483647 SEK. Fractional amounts are not supported yet.");
+        ? "Kostnaden kunde inte sparas. Ange giltigt nettobelopp over noll och moms minst noll med hogst tva decimaler."
+        : "Expense not saved. Enter a positive net amount and nonnegative VAT with at most two decimals.");
       return;
     }
+    const netAmount = Math.trunc(netAmountMinor / 100);
+    const vatAmount = Math.trunc(vatAmountMinor / 100);
 
     if (expenseDateIsLocked) {
       setError(lockedAccountingMessage(expenseDate));
@@ -5917,6 +5919,8 @@ function App() {
         description: expenseDescription,
         netAmount,
         vatAmount,
+        netAmountMinor,
+        vatAmountMinor,
         category: expenseCategory,
         paidFrom: expensePaidFrom
       })
@@ -37707,9 +37711,11 @@ function App() {
                 {t.net}
                 <input
                   type="number"
+                  step="0.01"
+                  min="0.01"
                   value={expenseNetAmount}
                   onChange={(event) => setExpenseNetAmount(event.target.value)}
-                  placeholder="1000"
+                  placeholder="1000.40"
                 />
               </label>
 
@@ -37717,9 +37723,11 @@ function App() {
                 {t.vat}
                 <input
                   type="number"
+                  step="0.01"
+                  min="0"
                   value={expenseVatAmount}
                   onChange={(event) => setExpenseVatAmount(event.target.value)}
-                  placeholder="250"
+                  placeholder="250.10"
                 />
               </label>
             </div>

@@ -86,40 +86,48 @@ public class ExpenseController {
     if (request.expenseDate() == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expense date is required.");
     }
+    long netMinor = request.resolvedNetAmountMinor();
+    long vatMinor = request.resolvedVatAmountMinor();
     if (request.bankRow() != null) {
       if (!"1930".equals(request.paidFrom())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bank import must use account 1930.");
-      bankImport.reserve(request.bankRow(), request.expenseDate(), -((long) request.netAmount() + request.vatAmount()));
+      bankImport.reserve(request.bankRow(), request.expenseDate(), -Math.addExact(netMinor, vatMinor) / 100L);
     }
 
     if (request.description() == null || request.description().isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Description is required.");
     }
 
-    if (request.netAmount() <= 0) {
+    if (netMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Net amount must be greater than zero.");
     }
-    if (request.vatAmount() < 0) {
+    if (vatMinor < 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VAT amount must not be negative.");
     }
-    if ((long) request.netAmount() + request.vatAmount() > Integer.MAX_VALUE) {
+    long totalMinor;
+    try {
+      totalMinor = Math.addExact(netMinor, vatMinor);
+    } catch (ArithmeticException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expense total exceeds the supported limit.", exception);
+    }
+    if (totalMinor > Math.multiplyExact((long) Integer.MAX_VALUE, 100L)) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expense total exceeds the supported limit.");
     }
 
     LocalDate expenseDate = request.expenseDate();
     accountingService.requireUnlockedAccountingDate(expenseDate);
 
-    Expense expense = expenseRepository.save(new Expense(
+    Expense expense = expenseRepository.save(Expense.ofMinor(
         expenseDate,
         request.description(),
-        request.netAmount(),
-        request.vatAmount(),
+        netMinor,
+        vatMinor,
         request.category() == null || request.category().isBlank() ? "5420" : request.category(),
         request.paidFrom() == null || request.paidFrom().isBlank() ? "1930" : request.paidFrom()
     ));
 
     var bankEntry = accountingService.createExpenseEntries(expense);
     auditService.record("expense", "expense", expense.getId(), "created", expense.getDescription(), "Expense created and booked",
-        wholeKrona(expense.getTotalAmountMinor(), expense.getTotalAmount(), "kostnadens totalbelopp"), authorizationHeader);
+        Math.toIntExact(expense.getTotalAmountMinorValue() / 100L), authorizationHeader);
     if (request.bankRow() != null) bankImport.record(request.bankRow(), "expense", "Expense " + expense.getId(), bankEntry, authorizationHeader);
     return expense;
   }

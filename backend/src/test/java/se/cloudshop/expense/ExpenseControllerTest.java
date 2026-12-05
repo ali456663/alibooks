@@ -194,6 +194,32 @@ class ExpenseControllerTest {
     assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store, private");
   }
 
+  @Test
+  void createExpenseAcceptsExactMinorUnitsAndBooksExactOre() {
+    when(expenseRepository.save(any(Expense.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    String authorizationHeader = "Bearer " + authHeaderToken();
+
+    Expense created = expenseController.createExpense(
+        authorizationHeader,
+        new CreateExpenseRequest(
+            LocalDate.of(2026, 7, 5),
+            "Programvara med oren",
+            0,
+            0,
+            "5420",
+            "1930",
+            null,
+            100040L,
+            25010L
+        )
+    );
+
+    assertThat(created.getNetAmountMinorValue()).isEqualTo(100040L);
+    assertThat(created.getVatAmountMinorValue()).isEqualTo(25010L);
+    assertThat(created.getTotalAmountMinorValue()).isEqualTo(125050L);
+    verify(accountingService).createExpenseEntries(created);
+  }
+
   private String authHeaderToken() {
     return new JwtService("test_secret").createToken("test@example.com");
   }

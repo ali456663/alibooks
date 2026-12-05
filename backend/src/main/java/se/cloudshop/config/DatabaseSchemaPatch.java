@@ -586,5 +586,9 @@ public class DatabaseSchemaPatch implements CommandLineRunner {
     jdbcTemplate.execute("ALTER TABLE journal_entries ALTER COLUMN debit TYPE numeric(19, 2) USING debit::numeric(19, 2)");
     jdbcTemplate.execute("ALTER TABLE journal_entries ALTER COLUMN credit TYPE numeric(19, 2) USING credit::numeric(19, 2)");
     jdbcTemplate.execute("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('journal-entry-minor-v2', 'whole-sek-journal', 'ore-numeric-journal') ON CONFLICT (migration_key) DO NOTHING");
+    jdbcTemplate.execute("ALTER TABLE expenses ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE expenses ALTER COLUMN vat_amount TYPE numeric(19, 2) USING vat_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE expenses ALTER COLUMN total_amount TYPE numeric(19, 2) USING total_amount::numeric(19, 2)");
+    jdbcTemplate.execute("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('expenses-minor-v2', 'whole-sek-expenses', 'ore-numeric-expenses') ON CONFLICT (migration_key) DO NOTHING");
   }
 }

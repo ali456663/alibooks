@@ -110,4 +110,15 @@ stoppa de rapporter som annu raknar i hela kronor.
   strang-till-BigInt-parsning utan flyttal) och bokforingsformularen for manuella
   verifikat och IB skickar exakta oren till backend.
 - Kvar i Steg 4b: affarsdokumentstabeller och API-inmatning for fakturor,
-  kostnader, leverantorsfakturor, betalningar och bankimport, samt därefter Steg 5.
+  leverantorsfakturor, betalningar och bankimport, samt därefter Steg 5.
+
+## Steg 4b-1: kostnader och kvitton i exakta oren
+
+- `db/migrations/001_startup_schema_patch.sql` och `DatabaseSchemaPatch.java`
+  migrerar `expenses.net_amount`, `vat_amount` och `total_amount` till
+  `numeric(19, 2)` (markor `expenses-minor-v2`).
+- `Expense`, `CreateExpenseRequest` (`netAmountMinor`, `vatAmountMinor`) och
+  `ExpenseController` sparar och bokfor nu kostnader med exakta oren;
+  `MoneyMigrationVerifier` tillater exakta oren kolumnvis for `expenses`.
+- Kostnadsformularet i frontend tar emot decimaler (`step="0.01"`) och skickar
+  exakta oren via `parseSekInputToMinor`.

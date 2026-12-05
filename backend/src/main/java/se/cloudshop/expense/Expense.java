@@ -8,6 +8,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -21,9 +22,12 @@ public class Expense {
 
   private LocalDate expenseDate;
   private String description;
-  private int netAmount;
-  private int vatAmount;
-  private int totalAmount;
+  @jakarta.persistence.Column(name = "net_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal netAmount = BigDecimal.ZERO.setScale(2);
+  @jakarta.persistence.Column(name = "vat_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal vatAmount = BigDecimal.ZERO.setScale(2);
+  @jakarta.persistence.Column(name = "total_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal totalAmount = BigDecimal.ZERO.setScale(2);
   @jakarta.persistence.Column(name = "net_amount_minor")
   private Long netAmountMinor;
   @jakarta.persistence.Column(name = "vat_amount_minor")
@@ -45,17 +49,26 @@ public class Expense {
   }
 
   public Expense(LocalDate expenseDate, String description, int netAmount, int vatAmount, String category, String paidFrom) {
+    this(expenseDate, description, toMinorUnits(netAmount, "netAmount"), toMinorUnits(vatAmount, "vatAmount"), category, paidFrom, true);
+  }
+
+  private Expense(LocalDate expenseDate, String description, long netAmountMinor, long vatAmountMinor, String category, String paidFrom, boolean minorUnits) {
+    long totalMinor = Math.addExact(netAmountMinor, vatAmountMinor);
     this.expenseDate = expenseDate;
     this.description = description;
-    this.netAmount = netAmount;
-    this.vatAmount = vatAmount;
-    this.totalAmount = Math.addExact(netAmount, vatAmount);
-    this.netAmountMinor = toMinorUnits(this.netAmount, "netAmount");
-    this.vatAmountMinor = toMinorUnits(this.vatAmount, "vatAmount");
-    this.totalAmountMinor = toMinorUnits(this.totalAmount, "totalAmount");
+    this.netAmount = BigDecimal.valueOf(netAmountMinor, 2);
+    this.vatAmount = BigDecimal.valueOf(vatAmountMinor, 2);
+    this.totalAmount = BigDecimal.valueOf(totalMinor, 2);
+    this.netAmountMinor = netAmountMinor;
+    this.vatAmountMinor = vatAmountMinor;
+    this.totalAmountMinor = totalMinor;
     this.category = category;
     this.paidFrom = paidFrom;
     this.createdAt = Instant.now();
+  }
+
+  public static Expense ofMinor(LocalDate expenseDate, String description, long netAmountMinor, long vatAmountMinor, String category, String paidFrom) {
+    return new Expense(expenseDate, description, netAmountMinor, vatAmountMinor, category, paidFrom, true);
   }
 
   public Long getId() {
@@ -71,15 +84,15 @@ public class Expense {
   }
 
   public int getNetAmount() {
-    return netAmount;
+    return netAmount == null ? 0 : netAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public int getVatAmount() {
-    return vatAmount;
+    return vatAmount == null ? 0 : vatAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public int getTotalAmount() {
-    return totalAmount;
+    return totalAmount == null ? 0 : totalAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public Long getNetAmountMinor() {
@@ -182,6 +195,14 @@ public class Expense {
     totalAmountMinor = toMinorUnits(totalAmount, "totalAmount");
   }
 
+  private static long toMinorUnits(BigDecimal amount, String field) {
+    try {
+      return amount.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      throw new IllegalArgumentException("Expense " + field + " is outside the supported money range.", exception);
+    }
+  }
+
   private static long toMinorUnits(int amount, String field) {
     try {
       return Math.multiplyExact((long) amount, 100L);
@@ -190,7 +211,7 @@ public class Expense {
     }
   }
 
-  private static long minorValue(Long shadow, int legacyAmount, String field) {
+  private static long minorValue(Long shadow, BigDecimal legacyAmount, String field) {
     return shadow == null ? toMinorUnits(legacyAmount, field) : shadow;
   }
 }
