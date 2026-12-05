@@ -21,7 +21,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok raknar och visar exakta oren. | Klart pa branch `feat/ore-steg1b-moms-grundbok`. |
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart pa branch `feat/ore-steg2-journalkarna`. En verifikation med oren sparas, balanseras och lases efter restore. |
-| 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Varje flode bokfor oren exakt; `WholeKronaMath.exactRatio` behovs inte langre. |
+| 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Klart pa branch `feat/ore-steg3-skrivfloden` for alla floden i `AccountingService`. Bankimporten och SIE-importen tar fortfarande hela kronor; de foljer med steg 4. Konto 3740 och avrundningsregeln for momsdeklarationen ska bekraftas av redovisningskonsult. |
 | 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | API-kontrakt i oren for alla skrivvagar. |
 | 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | `readyForAuthoritativeCutover=true` och go-live-beslutet uppdaterat. |
 
@@ -175,3 +175,93 @@ perioden har oren; de hor till momsavrakningen i steg 3.
 Kvar till steg 3: bokningsfloden (kvitton, fakturor, betalningar, Stripe, bank,
 manuella verifikat, momsavrakning och bokslut) skapar fortfarande rader i hela
 kronor. Bokslutsverifikatet stoppas fortfarande om resultatet har oren.
+
+## Steg 3: vad som andrats
+
+Alla 54 stallen i `AccountingService` som skapar journalrader bokfor nu i
+`long` oren via `JournalEntry.ofMinor` (hjalpmetoden `book`). Inga
+`new JournalEntry(...)` med hela kronor finns kvar i bokforingsfloden.
+
+- Ny klass `money/OreMath`: `roundedRatio` (avrundar en gang till hela oren,
+  samma regel som tidigare: halva uppat), `declaredKronor` (exakt belopp till
+  hela kronor for momsdeklarationen), `toMinor` (kronor med hogst tva
+  decimaler till oren) och `kronorToMinor`.
+- Kundfakturor, kreditfakturor, leverantorsfakturor och kvitton/kostnader
+  laser dokumentens orebelopp (`*Minor`) och kontrollerar att netto + moms =
+  total i oren innan nagot bokas. Rader fran fore orekolumnerna laser hela
+  kronor x 100.
+- Betalningar och aterbetalningar (faktureringsmetoden) bokas i oren.
+  Betalbeloppet i API:t ar fortfarande hela kronor; det andras i steg 4.
+- Kontantmetoden: momsen i en delbetalning ar fakturans moms x andelen som
+  betalats hittills, avrundad en gang till hela oren, minus det som redan
+  bokats. Summan av delarna blir darfor exakt fakturans moms nar fakturan ar
+  helt betald. Ett exempel: 333 kr av en faktura pa 1 250 kr (250 kr moms)
+  ger 66,60 kr moms och 266,40 kr forsaljning (forut 67 och 266). Sma
+  delbetalningar far nu sin moms (1 kr ger 0,20 kr moms) i stallet for noll.
+- Stripe-forsaljning: totalen delas i oren (netto = total x 100 / (100 +
+  momssats), halva uppat; momsen ar resten). 1 001 kr med 25 % ger 800,80 +
+  200,20. Forut stoppades belopp som inte gick jamnt upp i hela kronor.
+- Stripe-utbetalning, agartransaktioner och momsbetalning bokas via oren
+  (beloppen ar hela kronor).
+- Manuella verifikat, flerradiga verifikat och ingaende balans tar emot belopp
+  med hogst tva decimaler (`BigDecimal` i API:t). Fler decimaler ger 400.
+  Frontendens falt tar `step="0.01"` och ingaende balans summeras i oren.
+  Granskningsloggens beloppskolumn ar hela kronor; vid oren skrivs exakt
+  summa i meddelandet.
+- Rattelser och makulering av leverantorsfaktura vander debet och kredit
+  exakt, oren inklusive. Kravet pa hela kronor ar borttaget.
+- Arsbokslutet (`BR`) bokar resultatet exakt, oren inklusive. 422-stoppet ar
+  borttaget.
+
+### Momsrapport, momskontroll och momsavrakning
+
+- `VatReport`: varje ruta (forsaljning och utgaende moms per momssats,
+  ingaende moms) ar det exakta orebeloppet avrundat en gang till hela kronor
+  med `OreMath.DECLARATION_ROUNDING` (`HALF_UP`). Utgaende moms ar summan av
+  de tre deklarerade rutorna och moms att betala = utgaende - ingaende.
+  Rapporten har ocksa de exakta saldona i oren (`outputVat25Minor`,
+  `outputVat12Minor`, `outputVat6Minor`, `inputVatMinor`) och
+  `roundingDifferenceMinor` = exakt moms att betala - deklarerad x 100.
+- Momsavrakningen (`MOMS`) nollar 2611/2621/2631/2641 med exakta saldon i
+  oren, bokar det deklarerade beloppet pa 2650 (eller 1650) och skillnaden pa
+  konto 3740 Oresutjamning. Positiv skillnad krediteras 3740, negativ
+  debiteras. Verifikatet balanserar alltid i oren (databasens trigger
+  kontrollerar det). Konto 3740 laggs till av `AccountSeeder`.
+- Momsbetalningen anvander det deklarerade beloppet (hela kronor), sa 2650
+  gar jamnt upp.
+- Momskontrollen raknar i oren och returnerar belopp med tva decimaler.
+  Toleransen ar fortfarande 1 kr per momssats och verifikat; "forsaljning
+  utan moms" flaggas nar forvantad moms ar over 1 kr (1 kr forsaljning med
+  6 % ger 0,06 kr och flaggas inte).
+- Momsbeviset (`/vat-filing-proof`) visar verifikatens exakta summor.
+- `/vat-report`, `/vat-control` och `/vat-filing-proof` stoppas inte langre
+  av oren. `/vat-report` ger fortfarande 422 om en deklarerad ruta inte ryms i
+  heltalsgransen.
+
+### Att bekrafta med redovisningskonsult (oppet)
+
+1. Konto for oresutjamning: 3740 (BAS "Ores- och kronutjamning"). Byts i
+   `AccountingService.ORE_ROUNDING_ACCOUNT` och `AccountSeeder`.
+2. Avrundning av momsdeklarationens rutor: koden avrundar varje ruta for sig,
+   halva uppat (`OreMath.DECLARATION_ROUNDING`). Om konsulten i stallet vill
+   att oren stryks (avrundning nedat) ar det en rad att andra. Moms att betala
+   raknas fran de avrundade rutorna, sa ruta 49 alltid stammer med rutorna
+   10-12 och 48.
+
+### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
+
+- 662 enhetstester och 354 databastester (Postgres 16) grona. Nya tester:
+  momsavrakning med oresutjamning (enhet och mot databasen, dar
+  balanstriggern godkanner verifikatet), manuella verifikat med oren och
+  avvisade tre decimaler, flerradiga verifikat som skiljer pa 1 ore avvisas,
+  kontantmetodens moms i oren, Stripe-delning i oren, rattelse och
+  arsbokslut med oren, `OreMath`.
+- Alla frontendkontroller och 91 JS-tester grona.
+- End-to-end mot lokal databas: manuellt verifikat pa 12,34 kr bokfort via
+  formularet i UI:t; momsrapporten for november (med verifikatet M-5 fran
+  steg 2) gav rutorna 500/60/440 kr, exakt utgaende moms 500,10 kr och 0,10 kr
+  till oresutjamning (forut 422). Momskontroll och momsbevis svarar 200.
+
+Kvar till steg 4: affarsdokumentens belopp (fakturor, kostnader,
+leverantorsfakturor, betalningar, produkter) ar fortfarande hela kronor i API
+och databas, och bank- och SIE-importen stoppar fortfarande pa oren.

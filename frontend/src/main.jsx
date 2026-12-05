@@ -2242,9 +2242,10 @@ function App() {
       && manualVoucherDate <= accountingLockedThroughDate
   );
   const openingBalanceDateIsLocked = isAccountingDateLocked(openingBalanceDate);
-  const openingBalanceDebitTotal = openingBalanceLines.reduce((sum, line) => sum + Math.max(Number(line.debit || 0), 0), 0);
-  const openingBalanceCreditTotal = openingBalanceLines.reduce((sum, line) => sum + Math.max(Number(line.credit || 0), 0), 0);
-  const openingBalanceDifference = openingBalanceDebitTotal - openingBalanceCreditTotal;
+  // Sum in ore so that lines with ore balance exactly (0.10 + 0.20 === 0.30).
+  const openingBalanceDebitTotal = addMoney(...openingBalanceLines.map((line) => Math.max(Number(line.debit || 0), 0)));
+  const openingBalanceCreditTotal = addMoney(...openingBalanceLines.map((line) => Math.max(Number(line.credit || 0), 0)));
+  const openingBalanceDifference = addMoney(openingBalanceDebitTotal, -openingBalanceCreditTotal);
   const openingBalanceFilledLines = openingBalanceLines.filter((line) => line.accountNumber && (Number(line.debit || 0) > 0 || Number(line.credit || 0) > 0));
   const openingBalanceInvalidLineCount = openingBalanceLines.filter((line) => Number(line.debit || 0) > 0 && Number(line.credit || 0) > 0).length;
   const openingBalanceCanBook = token
@@ -38864,6 +38865,8 @@ function App() {
               {t.amount}
               <input
                 type="number"
+                min="0.01"
+                step="0.01"
                 value={manualAmount}
                 onChange={(event) => setManualAmount(event.target.value)}
                 placeholder="1000"
@@ -38959,8 +38962,8 @@ function App() {
                       </option>
                     ))}
                   </select>
-                  <input type="number" min="0" step="1" value={line.debit} onChange={(event) => updateOpeningBalanceLine(line.id, "debit", event.target.value)} placeholder="0" />
-                  <input type="number" min="0" step="1" value={line.credit} onChange={(event) => updateOpeningBalanceLine(line.id, "credit", event.target.value)} placeholder="0" />
+                  <input type="number" min="0" step="0.01" value={line.debit} onChange={(event) => updateOpeningBalanceLine(line.id, "debit", event.target.value)} placeholder="0" />
+                  <input type="number" min="0" step="0.01" value={line.credit} onChange={(event) => updateOpeningBalanceLine(line.id, "credit", event.target.value)} placeholder="0" />
                   <button type="button" className="secondary-button" onClick={() => removeOpeningBalanceLine(line.id)} disabled={openingBalanceLines.length <= 2}>
                     {language === "sv" ? "Ta bort" : "Remove"}
                   </button>

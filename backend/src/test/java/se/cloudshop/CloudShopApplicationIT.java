@@ -370,7 +370,8 @@ class CloudShopApplicationIT {
         + "WHERE full_run.migration_key = 'core-minor-v2-verified' AND full_run.mode = 'full' "
         + "AND full_run.state = 'VERIFIED' AND full_run.finished_at >= guard.applied_at", Long.class))
         .isPositive();
-    assertThat(moneyMigrationVerifier.status()).containsEntry("zeroIssueFullCheckStreak", 1);
+    // The integration database keeps earlier runs, so on a later UTC day the streak is longer than 1.
+    assertThat((Integer) moneyMigrationVerifier.status().get("zeroIssueFullCheckStreak")).isPositive();
   }
 
   @Test
@@ -806,7 +807,8 @@ class CloudShopApplicationIT {
 
   @ParameterizedTest
   @ValueSource(strings = {"/profit-and-loss", "/balance-report", "/trial-balance", "/general-ledger",
-      "/journal-integrity", "/account-sign-control", "/trial-balance/export", "/sie/export", "/sie/receipt/export"})
+      "/journal-integrity", "/account-sign-control", "/trial-balance/export", "/sie/export", "/sie/receipt/export",
+      "/vat-control"})
   void journalReportsCarryTotalsBeyondTheOldWholeKronaRange(String path) throws Exception {
     MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
         "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
@@ -824,7 +826,7 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"/vat-report", "/vat-control", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
+  @ValueSource(strings = {"/vat-report", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
   void oversizedReportsReturnExplicitErrorWithoutExportOrBookkeepingWrites(String path) throws Exception {
     MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
         "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
@@ -1067,6 +1069,57 @@ class CloudShopApplicationIT {
 
     moneyMigrationVerifier.run();
     assertThat(moneyMigrationVerifier.status()).containsEntry("verified", true);
+  }
+
+  @Test
+  void oreVatSettlementBooksTheRoundingOnTheOreAccountAndBalancesInTheDatabase() throws Exception {
+    LocalDate date = LocalDate.now().withDayOfMonth(1);
+    MockMultipartFile document = new MockMultipartFile("file", "ore.pdf", "application/pdf",
+        "%PDF-1.4\nOre".getBytes(StandardCharsets.UTF_8));
+    var sale = accounting.createManualMultiLineEntry(new se.cloudshop.accounting.CreateManualMultiLineJournalEntryRequest(
+        date, "Ore sale", List.of(
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("1930", new BigDecimal("1250.60"), null),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("3041", null, new BigDecimal("1000.48")),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("2611", null, new BigDecimal("250.12")))));
+    voucherEvidenceService.attach(sale.getFirst().getVoucherNumber(), document);
+    var purchase = accounting.createManualMultiLineEntry(new se.cloudshop.accounting.CreateManualMultiLineJournalEntryRequest(
+        date, "Ore purchase", List.of(
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("5420", new BigDecimal("401.60"), null),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("2641", new BigDecimal("100.40"), null),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("1930", null, new BigDecimal("502.00")))));
+    voucherEvidenceService.attach(purchase.getFirst().getVoucherNumber(), document);
+
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    String period = "?from=" + date + "&to=" + date.withDayOfMonth(date.lengthOfMonth());
+    var vatReport = new ObjectMapper().readTree(http.exchange("/vat-report" + period,
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody());
+    assertThat(vatReport.path("outputVat25").asInt()).isEqualTo(250);
+    assertThat(vatReport.path("inputVat").asInt()).isEqualTo(100);
+    assertThat(vatReport.path("vatToPay").asInt()).isEqualTo(150);
+    assertThat(vatReport.path("outputVat25Minor").asLong()).isEqualTo(25_012L);
+    assertThat(vatReport.path("roundingDifferenceMinor").asLong()).isEqualTo(-28L);
+    var vatControl = http.exchange("/vat-control" + period, org.springframework.http.HttpMethod.GET,
+        new HttpEntity<>(headers), String.class);
+    assertThat(vatControl.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(new ObjectMapper().readTree(vatControl.getBody()).path("totalOutputVat").decimalValue())
+        .isEqualByComparingTo("250.12");
+
+    var settlement = accounting.createVatSettlementEntry(new se.cloudshop.accounting.CreateVatSettlementRequest(
+        date, date.withDayOfMonth(date.lengthOfMonth()), date.withDayOfMonth(date.lengthOfMonth())));
+
+    String voucher = settlement.getFirst().getVoucherNumber();
+    assertThat(jdbc.queryForObject("SELECT sum(debit_minor) - sum(credit_minor) FROM journal_entries WHERE voucher_number = ?",
+        Long.class, voucher)).isZero();
+    assertThat(jdbc.queryForObject("SELECT credit FROM journal_entries WHERE voucher_number = ? AND account_number = '2650'",
+        BigDecimal.class, voucher)).isEqualByComparingTo("150");
+    assertThat(jdbc.queryForObject("SELECT debit FROM journal_entries WHERE voucher_number = ? AND account_number = '3740'",
+        BigDecimal.class, voucher)).isEqualByComparingTo("0.28");
+    // The VAT accounts are cleared to the exact ore.
+    for (String vatAccount : List.of("2611", "2641")) {
+      assertThat(jdbc.queryForObject("SELECT coalesce(sum(credit_minor - debit_minor), 0) FROM journal_entries "
+          + "WHERE account_number = ?", Long.class, vatAccount)).isZero();
+    }
   }
 
   @Test

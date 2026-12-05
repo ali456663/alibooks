@@ -539,6 +539,21 @@ precis den typen, och en kontrollpunkt fran fore migreringen
 (`journal-entry-numeric-v1`) ateranvands inte. Ovriga 30 beloppskolumner
 kraver fortfarande hela kronor.
 
+## Bokforingsfloden i oren och oresutjamning i momsen (2026-12-05)
+
+Steg 3 i [oremigreringen](ore-migrering-plan.md): alla bokforingsfloden i
+`AccountingService` skapar journalrader i `long` oren. Varje avrundning sker en
+gang, i `money/OreMath`, halva uppat: kontantmetodens momsandel, Stripes
+delning av totalbelopp i netto och moms, och momsdeklarationens rutor i hela
+kronor. Skillnaden mellan exakt moms och deklarerad moms bokas i
+momsavrakningen pa konto 3740 Oresutjamning, sa att momskontona nollas exakt
+och verifikatet balanserar i oren. Kontot och avrundningsregeln for
+deklarationen ska bekraftas av redovisningskonsult fore produktion.
+
+Manuella verifikat, flerradiga verifikat och ingaende balans tar emot hogst
+tva decimaler; fler decimaler avvisas med 400 och avrundas aldrig. Rattelser,
+makuleringar och arsbokslut kopierar oren exakt.
+
 ## Fakturakalla och omstart (2026-10-12)
 
 Produktpriser och kundfakturor normaliseras och backfylls nu bara fore den

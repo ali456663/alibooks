@@ -74,7 +74,7 @@ check("Critical VAT issues block settlement", includesAll(accounting, ["critical
 check("Voucher control finds unbalanced vouchers", includesAll(accounting, ["unbalanced_voucher", "Voucher does not balance", "balancedVoucherCount"]), "Voucher control should detect imbalance.");
 check("SIE export blocks imbalance", includesAll(accounting, ["SIE export stopped", "do not balance"]), "Exports should not hide unbalanced bookkeeping.");
 check("Account sign diagnosis covers key accounts", includesAll(accounting, ["AccountSignRule", '"1580"', '"2611"', '"2641"', "ovantat minussaldo"]), "Unexpected negative balances should be reported.");
-check("Stripe website sale books VAT and receivable", includesAll(accounting, ["createStripeExternalSaleEntries", '"1580"', '"3041"', '"2611"', "totalAmount - netAmount"]), "Stripe sales should split gross into net and VAT.");
+check("Stripe website sale books VAT and receivable", includesAll(accounting, ["createStripeExternalSaleEntries", '"1580"', '"3041"', '"2611"', "Math.subtractExact(totalMinor, netMinor)"]), "Stripe sales should split gross into net and VAT.");
 check("Stripe payout validates fee", includesAll(accounting, ["createStripePayoutEntry", '"1930"', '"1580"', '"6570"', "Stripe fee must be less than gross amount"]), "Stripe payout should validate bank, receivable and fee.");
 check("Stripe webhook is idempotent and SEK-only", includesAll(stripe, ["stripeWebhookEventRepository", "Only SEK Stripe sales", "checkout.session.completed"]), "Stripe webhook should avoid duplicates and wrong currency.");
 check("Frontend shows calculation control views", includesAll(frontend, ["Redovisningskontroll", "Resultat- och balansdiagnos", "Momsrapport", "Kontoplan"]), "The UI should expose calculation review views.");

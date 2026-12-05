@@ -1,5 +1,7 @@
 package se.cloudshop.accounting;
 
+import se.cloudshop.money.OreMath;
+import se.cloudshop.money.ReportMoney;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -57,7 +59,7 @@ public class VoucherEvidenceController {
     String voucherNumber = entries.get(0).getVoucherNumber();
     VoucherEvidence evidence = evidenceService.attach(voucherNumber, file);
     auditService.record("voucher", "journal_entry", voucherNumber, "manual_created", voucherNumber,
-        "Manual voucher created with archived document", request.amount(), authorization);
+        "Manual voucher created with archived document" + exactAmountNote(entries), auditAmount(entries), authorization);
     auditEvidence(evidence, authorization);
     return entries;
   }
@@ -76,7 +78,7 @@ public class VoucherEvidenceController {
     VoucherEvidence evidence = evidenceService.attach(voucherNumber, file);
     int amount = auditAmount(entries);
     auditService.record("voucher", "journal_entry", voucherNumber, "manual_multi_created", voucherNumber,
-        "Manual multi-line voucher created with archived document", amount, authorization);
+        "Manual multi-line voucher created with archived document" + exactAmountNote(entries), amount, authorization);
     auditEvidence(evidence, authorization);
     return entries;
   }
@@ -95,7 +97,7 @@ public class VoucherEvidenceController {
     VoucherEvidence evidence = evidenceService.attach(voucherNumber, file);
     int amount = auditAmount(entries);
     auditService.record("voucher", "journal_entry", voucherNumber, "opening_balance_created", voucherNumber,
-        "Opening balance voucher created with archived document", amount, authorization);
+        "Opening balance voucher created with archived document" + exactAmountNote(entries), amount, authorization);
     auditEvidence(evidence, authorization);
     return entries;
   }
@@ -154,14 +156,25 @@ public class VoucherEvidenceController {
 
   // The audit log still stores whole kronor. Manual vouchers are entered in whole
   // kronor until the write flows take ore (step 3), so the sum is exact here.
-  private static int auditAmount(List<JournalEntry> entries) {
+  private static long debitTotalMinor(List<JournalEntry> entries) {
     long debitMinor = 0;
     for (JournalEntry entry : entries) {
       debitMinor = Math.addExact(debitMinor, entry.getDebitMinorValue());
     }
-    if (debitMinor % 100 != 0) {
-      throw new IllegalStateException("Voucher total has ore; the audit log takes whole kronor.");
-    }
-    return Math.toIntExact(debitMinor / 100);
+    return debitMinor;
   }
+
+  /**
+   * The audit log's amount column holds whole kronor. A voucher with ore is logged rounded
+   * there, and its exact total is written in the message by {@link #exactAmountNote}.
+   */
+  private static int auditAmount(List<JournalEntry> entries) {
+    return Math.toIntExact(OreMath.declaredKronor(debitTotalMinor(entries)));
+  }
+
+  private static String exactAmountNote(List<JournalEntry> entries) {
+    long debitMinor = debitTotalMinor(entries);
+    return debitMinor % 100 == 0 ? "" : " (exact total " + ReportMoney.text(debitMinor) + " SEK)";
+  }
+
 }

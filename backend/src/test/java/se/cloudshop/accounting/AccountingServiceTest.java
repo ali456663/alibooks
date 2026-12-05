@@ -129,13 +129,16 @@ class AccountingServiceTest {
   }
 
   @Test
-  void stopsVatControlWhenAccumulatedSalesOverflow() {
+  void vatControlReportsSalesBeyondTheOldWholeKronaLimitExactly() {
     Account sales = new Account("3041", "Sales");
     when(journalEntryRepository.findAll()).thenReturn(List.of(
         new JournalEntry(null, sales, "M-1", 0, Integer.MAX_VALUE, "Test", LocalDate.now()),
         new JournalEntry(null, sales, "M-2", 0, 1, "Test", LocalDate.now())
     ));
-    assertThatThrownBy(() -> accountingService.createVatControlReport(null, null)).isInstanceOf(ReportAmounts.LimitExceeded.class);
+
+    VatControlReport report = accountingService.createVatControlReport(null, null);
+
+    assertThat(report.totalSalesNet()).isEqualByComparingTo("2147483648");
   }
 
   private JournalEntry reportEntry(String accountNumber, int debit, int credit) {
@@ -283,6 +286,7 @@ class AccountingServiceTest {
     mockAccount("3041", "Forsaljning tjanster 25 procent");
     mockAccount("3042", "Forsaljning tjanster 12 procent");
     mockAccount("3043", "Forsaljning tjanster 6 procent");
+    mockAccount("3740", "Oresutjamning");
     mockAccount("5420", "Programvaror");
     mockAccount("6570", "Bankkostnader");
     mockAccount("8999", "Arets resultat");
@@ -393,13 +397,29 @@ class AccountingServiceTest {
   }
 
   @Test
-  void invoiceBookingStopsWhenInvoiceMinorShadowContainsOre() {
+  void invoiceBookingUsesTheExactOreAmounts() {
+    Order invoice = testInvoice(1000);
+    ReflectionTestUtils.setField(invoice, "totalAmountMinor", 125_050L);
+    ReflectionTestUtils.setField(invoice, "netAmountMinor", 100_040L);
+    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_010L);
+    when(voucherNumberService.nextVoucherNumber("F")).thenReturn("F-1");
+
+    accountingService.createInvoiceEntries(invoice);
+
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1510", "3041", "2611");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(125_050L, 0L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 100_040L, 25_010L);
+  }
+
+  @Test
+  void invoiceBookingRejectsOreAmountsThatDoNotBalance() {
     Order invoice = testInvoice(1000);
     ReflectionTestUtils.setField(invoice, "totalAmountMinor", 125_050L);
 
     assertThatThrownBy(() -> accountingService.createInvoiceEntries(invoice))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+        .hasMessageContaining("positive and balanced");
 
     verify(voucherNumberService, never()).nextVoucherNumber("F");
     verify(journalEntryRepository, never()).save(any(JournalEntry.class));
@@ -444,14 +464,24 @@ class AccountingServiceTest {
   }
 
   @Test
-  void vatReportStopsWhenJournalMinorShadowContainsOre() {
-    JournalEntry outputVat = reportEntry("2611", 0, 250);
-    org.springframework.test.util.ReflectionTestUtils.setField(outputVat, "creditMinor", 25050L);
-    when(journalEntryRepository.findAll()).thenReturn(List.of(outputVat));
+  void vatReportDeclaresOreInWholeKronorAndKeepsTheExactBalance() {
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        JournalEntry.ofMinor(new Account("3041", "Sales"), "F-1", 0, 100_200, "Sale", LocalDate.now()),
+        JournalEntry.ofMinor(new Account("2611", "Output VAT"), "F-1", 0, 25_050, "Sale", LocalDate.now()),
+        JournalEntry.ofMinor(new Account("2641", "Input VAT"), "K-1", 10_040, 0, "Purchase", LocalDate.now())
+    ));
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(() -> accountingService.createVatReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    VatReport report = accountingService.createVatReport(null, null);
+
+    // Each box rounded once to whole kronor; the exact ore stay for the settlement.
+    assertThat(report.salesBase25()).isEqualTo(1002);
+    assertThat(report.outputVat25()).isEqualTo(251);
+    assertThat(report.inputVat()).isEqualTo(100);
+    assertThat(report.vatToPay()).isEqualTo(151);
+    assertThat(report.outputVat25Minor()).isEqualTo(25_050L);
+    assertThat(report.inputVatMinor()).isEqualTo(10_040L);
+    // exact 150.10 - declared 151 = -0.90
+    assertThat(report.roundingDifferenceMinor()).isEqualTo(-90L);
   }
 
   @Test
@@ -463,22 +493,27 @@ class AccountingServiceTest {
 
     VatControlReport report = accountingService.createVatControlReport(null, null);
 
-    assertThat(report.expectedOutputVat()).isEqualTo(370);
-    assertThat(report.totalOutputVat()).isEqualTo(470);
+    assertThat(report.expectedOutputVat()).isEqualByComparingTo("370");
+    assertThat(report.totalOutputVat()).isEqualByComparingTo("470");
     assertThat(report.criticalIssueCount()).isEqualTo(2);
     assertThat(report.issues()).extracting(VatControlIssue::issueType)
         .containsOnly("output_vat_difference");
   }
 
   @Test
-  void vatControlStopsWhenJournalMinorShadowContainsOre() {
-    JournalEntry outputVat = reportEntry("2611", 0, 250);
-    org.springframework.test.util.ReflectionTestUtils.setField(outputVat, "creditMinor", 25050L);
-    when(journalEntryRepository.findAll()).thenReturn(List.of(outputVat));
+  void vatControlComparesExactOre() {
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        JournalEntry.ofMinor(new Account("3041", "Sales"), "F-1", 0, 100_200, "Sale", LocalDate.now()),
+        JournalEntry.ofMinor(new Account("2611", "Output VAT"), "F-1", 0, 25_050, "Sale", LocalDate.now())
+    ));
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(() -> accountingService.createVatControlReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    VatControlReport report = accountingService.createVatControlReport(null, null);
+
+    assertThat(report.totalSalesNet()).isEqualByComparingTo("1002.00");
+    assertThat(report.totalOutputVat()).isEqualByComparingTo("250.50");
+    assertThat(report.expectedOutputVat()).isEqualByComparingTo("250.50");
+    assertThat(report.outputVatDifference()).isEqualByComparingTo("0");
+    assertThat(report.criticalIssueCount()).isZero();
   }
 
   @Test
@@ -494,7 +529,7 @@ class AccountingServiceTest {
     assertThat(report.issues()).singleElement()
         .satisfies(issue -> {
           assertThat(issue.issueType()).isEqualTo("unclassified_sales_vat");
-          assertThat(issue.salesNet()).isEqualTo(1000);
+          assertThat(issue.salesNet()).isEqualByComparingTo("1000");
           assertThat(issue.message()).contains("without a configured VAT rate");
         });
   }
@@ -523,7 +558,8 @@ class AccountingServiceTest {
 
     VatControlReport report = accountingService.createVatControlReport(null, null);
 
-    assertThat(report.expectedOutputVat()).isZero();
+    // 1 SEK at 6 % is 0.06 SEK: below the 1 SEK tolerance, so no issue.
+    assertThat(report.expectedOutputVat()).isEqualByComparingTo("0.06");
     assertThat(report.criticalIssueCount()).isZero();
   }
 
@@ -537,8 +573,9 @@ class AccountingServiceTest {
 
     VatControlReport report = accountingService.createVatControlReport(null, null);
 
-    assertThat(report.expectedOutputVat()).isEqualTo(1);
-    assertThat(report.totalOutputVat()).isEqualTo(1);
+    // 2 SEK at 25 % is 0.50 exactly; the booked 1 SEK is within the 1 SEK tolerance.
+    assertThat(report.expectedOutputVat()).isEqualByComparingTo("0.50");
+    assertThat(report.totalOutputVat()).isEqualByComparingTo("1");
     assertThat(report.criticalIssueCount()).isZero();
   }
 
@@ -598,21 +635,23 @@ class AccountingServiceTest {
   }
 
   @Test
-  void cashMethodPaymentStopsWhenInvoiceVatShadowContainsOre() {
+  void cashMethodPaymentBooksTheVatShareInOre() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
+    when(voucherNumberService.nextVoucherNumber("B")).thenReturn("B-1");
     Order invoice = testInvoice(1000);
     invoice.setStatus("SENT");
-    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_001L);
 
-    assertThatThrownBy(() -> accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 625))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 333);
 
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    // 250 * 333 / 1250 = 66.60 VAT and 266.40 sales.
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1930", "3041", "2611");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(33_300L, 0L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 26_640L, 6_660L);
   }
 
   @Test
-  void cashMethodSmallPartialPaymentSkipsZeroVatLine() {
+  void cashMethodSmallPartialPaymentBooksVatInOre() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     when(voucherNumberService.nextVoucherNumber("B")).thenReturn("B-1");
     Order invoice = testInvoice(1000);
@@ -620,9 +659,10 @@ class AccountingServiceTest {
 
     accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 1);
 
+    // 1 SEK of a 25 % invoice holds 0.20 VAT, which whole kronor used to drop.
     List<JournalEntry> entries = savedJournalEntries();
-    assertThat(entries).hasSize(2);
-    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1930", "3041");
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1930", "3041", "2611");
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 80L, 20L);
     assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum()).isEqualTo(100L);
     assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum()).isEqualTo(100L);
   }
@@ -647,15 +687,16 @@ class AccountingServiceTest {
       assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(333));
       assertThat(entry.getCredit()).isZero();
     });
+    // VAT so far: 200 * 666/1000 = 133.20. After: 200 * 999/1000 = 199.80. This payment: 66.60.
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(266));
+      assertThat(entry.getCredit()).isEqualByComparingTo("266.40");
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
       assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(67));
+      assertThat(entry.getCredit()).isEqualByComparingTo("66.60");
     });
   }
 
@@ -722,7 +763,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void cashMethodSmallPartialRefundSkipsZeroVatLine() {
+  void cashMethodSmallPartialRefundBooksVatInOre() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
@@ -732,26 +773,28 @@ class AccountingServiceTest {
     accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1);
 
     List<JournalEntry> entries = savedJournalEntries();
-    assertThat(entries).hasSize(2);
-    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "1930");
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "2611", "1930");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(80L, 20L, 0L);
     assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum()).isEqualTo(100L);
     assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum()).isEqualTo(100L);
   }
 
   @Test
-  void cashMethodRefundStopsWhenInvoiceVatShadowContainsOre() {
+  void cashMethodRefundBooksTheVatShareInOre() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
+    when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
     invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
     invoice.setStatus("CREDITED");
-    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_001L);
 
-    assertThatThrownBy(() -> accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1250))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 333);
 
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "2611", "1930");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(26_640L, 6_660L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 0L, 33_300L);
   }
+
 
   @Test
   void createsVatReportForSelectedPeriodUsingNetVatAccounts() {
@@ -1042,13 +1085,13 @@ class AccountingServiceTest {
         LocalDate.of(2026, 7, 31)
     );
 
-    assertThat(report.totalSalesNet()).isEqualTo(2000);
-    assertThat(report.totalOutputVat()).isEqualTo(350);
-    assertThat(report.expectedOutputVat()).isEqualTo(500);
-    assertThat(report.outputVatDifference()).isEqualTo(-150);
-    assertThat(report.totalPurchaseNet()).isEqualTo(800);
-    assertThat(report.totalInputVat()).isEqualTo(300);
-    assertThat(report.expectedMaxInputVat()).isEqualTo(200);
+    assertThat(report.totalSalesNet()).isEqualByComparingTo("2000");
+    assertThat(report.totalOutputVat()).isEqualByComparingTo("350");
+    assertThat(report.expectedOutputVat()).isEqualByComparingTo("500");
+    assertThat(report.outputVatDifference()).isEqualByComparingTo("-150");
+    assertThat(report.totalPurchaseNet()).isEqualByComparingTo("800");
+    assertThat(report.totalInputVat()).isEqualByComparingTo("300");
+    assertThat(report.expectedMaxInputVat()).isEqualByComparingTo("200");
     assertThat(report.criticalIssueCount()).isEqualTo(2);
     assertThat(report.warningIssueCount()).isZero();
     assertThat(report.issues()).extracting(VatControlIssue::issueType)
@@ -1071,14 +1114,14 @@ class AccountingServiceTest {
 
     assertThat(report.criticalIssueCount()).isZero();
     assertThat(report.warningIssueCount()).isEqualTo(1);
-    assertThat(report.totalPurchaseNet()).isEqualTo(1000);
+    assertThat(report.totalPurchaseNet()).isEqualByComparingTo("1000");
     assertThat(report.totalInputVat()).isZero();
-    assertThat(report.expectedMaxInputVat()).isEqualTo(250);
+    assertThat(report.expectedMaxInputVat()).isEqualByComparingTo("250");
     assertThat(report.issues()).singleElement()
         .satisfies(issue -> {
           assertThat(issue.issueType()).isEqualTo("purchase_without_input_vat");
           assertThat(issue.voucherNumber()).isEqualTo("K-10");
-          assertThat(issue.difference()).isEqualTo(-250);
+          assertThat(issue.difference()).isEqualByComparingTo("-250");
         });
   }
 
@@ -1125,6 +1168,70 @@ class AccountingServiceTest {
       assertThat(entry.getVoucherNumber()).isEqualTo("MOMS-1");
       assertThat(entry.getVoucherDate()).isEqualTo(LocalDate.of(2026, 8, 12));
     });
+  }
+
+  @Test
+  void vatSettlementClearsExactOreAndBooksTheRoundingOnTheOreAccount() {
+    when(voucherNumberService.nextVoucherNumber("MOMS")).thenReturn("MOMS-1");
+    LocalDate july = LocalDate.of(2026, 7, 10);
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        JournalEntry.ofMinor(new Account("1930", "Bank"), "F-1", 125_060, 0, "Invoice", july),
+        JournalEntry.ofMinor(new Account("3041", "Sales"), "F-1", 0, 100_048, "Invoice", july),
+        JournalEntry.ofMinor(new Account("2611", "Output VAT"), "F-1", 0, 25_012, "Invoice", july),
+        JournalEntry.ofMinor(new Account("5420", "Software"), "K-1", 40_160, 0, "Expense", july),
+        JournalEntry.ofMinor(new Account("2641", "Input VAT"), "K-1", 10_040, 0, "Expense", july),
+        JournalEntry.ofMinor(new Account("1930", "Bank"), "K-1", 0, 50_200, "Expense", july)
+    ));
+
+    List<JournalEntry> entries = accountingService.createVatSettlementEntry(new CreateVatSettlementRequest(
+        LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31), LocalDate.of(2026, 8, 12)));
+
+    // Output 250.12 -> box 250, input 100.40 -> box 100, declared 150. Exact 149.72, so
+    // 0.28 is debited to the ore rounding account and the voucher still balances.
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("2611", "2641", "2650", "3740");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(25_012L, 0L, 0L, 28L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 10_040L, 15_000L, 0L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinorValue).sum())
+        .isEqualTo(entries.stream().mapToLong(JournalEntry::getCreditMinorValue).sum());
+    assertThat(entries).allSatisfy(entry -> assertThat(entry.getDescription()).startsWith("VAT settlement 2026-07-01 - 2026-07-31"));
+  }
+
+  @Test
+  void manualVoucherTakesOreAndRejectsMoreThanTwoDecimals() {
+    when(voucherNumberService.nextVoucherNumber("M")).thenReturn("M-1");
+    LocalDate date = LocalDate.of(2026, 7, 1);
+
+    List<JournalEntry> entries = accountingService.createManualEntry(
+        new CreateManualJournalEntryRequest(date, "Bank fee", "6570", "1930", new BigDecimal("12.34")));
+
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(1_234L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 1_234L);
+    assertThatThrownBy(() -> accountingService.createManualEntry(
+        new CreateManualJournalEntryRequest(date, "Bank fee", "6570", "1930", new BigDecimal("12.345"))))
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(400));
+  }
+
+  @Test
+  void manualMultiLineVoucherBalancesInOre() {
+    when(voucherNumberService.nextVoucherNumber("M")).thenReturn("M-1");
+    LocalDate date = LocalDate.of(2026, 7, 1);
+
+    List<JournalEntry> entries = accountingService.createManualMultiLineEntry(new CreateManualMultiLineJournalEntryRequest(
+        date, "Sale with ore", List.of(
+            new CreateManualJournalEntryLineRequest("1930", new BigDecimal("1250.50"), null),
+            new CreateManualJournalEntryLineRequest("3041", null, new BigDecimal("1000.40")),
+            new CreateManualJournalEntryLineRequest("2611", BigDecimal.ZERO, new BigDecimal("250.10")))));
+
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(125_050L, 0L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 100_040L, 25_010L);
+
+    assertThatThrownBy(() -> accountingService.createManualMultiLineEntry(new CreateManualMultiLineJournalEntryRequest(
+        date, "Off by one ore", List.of(
+            new CreateManualJournalEntryLineRequest("1930", new BigDecimal("1250.50"), null),
+            new CreateManualJournalEntryLineRequest("3041", null, new BigDecimal("1250.49"))))))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("balance");
   }
 
   @Test
@@ -1292,7 +1399,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void rejectsVatFilingProofWhenVoucherShadowContainsOre() {
+  void vatFilingProofShowsExactOreTotals() {
     LocalDate periodFrom = LocalDate.of(2026, 7, 1);
     LocalDate periodTo = LocalDate.of(2026, 7, 31);
     VatFiling paidFiling = new VatFiling(
@@ -1315,9 +1422,10 @@ class AccountingServiceTest {
     ReflectionTestUtils.setField(paymentVoucher, "debitMinor", 15_050L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(paymentVoucher));
 
-    assertThatThrownBy(() -> accountingService.createVatFilingProofReport(periodFrom, periodTo))
-        .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+    VatFilingProofReport report = accountingService.createVatFilingProofReport(periodFrom, periodTo);
+
+    assertThat(report.paymentVouchers()).singleElement()
+        .satisfies(voucher -> assertThat(voucher.debit()).isEqualByComparingTo("150.50"));
   }
 
   @Test
@@ -1439,21 +1547,22 @@ class AccountingServiceTest {
   }
 
   @Test
-  void annualResultVoucherWithOreIsStoppedUntilTheJournalTakesOre() {
-    JournalEntry bank = reportEntry("1930", 1000, 0);
-    JournalEntry sale = reportEntry("3041", 0, 1000);
-    ReflectionTestUtils.setField(bank, "debitMinor", 100_050L);
-    ReflectionTestUtils.setField(sale, "creditMinor", 100_050L);
-    when(journalEntryRepository.findAll()).thenReturn(List.of(bank, sale));
+  void annualResultVoucherBooksTheYearResultWithOre() {
     int year = LocalDate.now().getYear();
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        JournalEntry.ofMinor(new Account("1930", "Bank"), "M-1", 100_050, 0, "Sale", LocalDate.of(year, 1, 10)),
+        JournalEntry.ofMinor(new Account("3041", "Sales"), "M-1", 0, 100_050, "Sale", LocalDate.of(year, 1, 10))
+    ));
+    when(voucherNumberService.nextVoucherNumber("BR")).thenReturn("BR-1");
 
     assertThat(accountingService.createAnnualResultVoucherPreview(year, null).amount())
         .isEqualTo(new BigDecimal("1000.50"));
-    assertThatThrownBy(() -> accountingService.createAnnualResultVoucher(
-        new CreateAnnualResultVoucherRequest(year, LocalDate.of(year, 12, 31))))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    List<JournalEntry> entries = accountingService.createAnnualResultVoucher(
+        new CreateAnnualResultVoucherRequest(year, LocalDate.of(year, 12, 31)));
+
+    assertThat(entries).hasSize(2);
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(100_050L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 100_050L);
   }
 
   @Test
@@ -2315,19 +2424,20 @@ class AccountingServiceTest {
   }
 
   @Test
-  void correctionStopsWhenMinorShadowContainsOre() {
-    JournalEntry original = reportEntry("1930", 1000, 0);
-    ReflectionTestUtils.setField(original, "debitMinor", 100050L);
-    when(journalEntryRepository.findByVoucherNumberForCorrection("M-1")).thenReturn(List.of(original));
+  void correctionReversesOreExactly() {
+    LocalDate date = LocalDate.of(2026, 7, 1);
+    when(journalEntryRepository.findByVoucherNumberForCorrection("M-1")).thenReturn(List.of(
+        JournalEntry.ofMinor(new Account("1930", "Bank"), "M-1", 100_050, 0, "Sale", date),
+        JournalEntry.ofMinor(new Account("3041", "Sales"), "M-1", 0, 80_040, "Sale", date),
+        JournalEntry.ofMinor(new Account("2611", "Output VAT"), "M-1", 0, 20_010, "Sale", date)
+    ));
+    when(voucherNumberService.nextVoucherNumber("R")).thenReturn("R-1");
 
-    assertThatThrownBy(() -> accountingService.createCorrectionEntry(
-        "M-1",
-        new CreateCorrectionJournalEntryRequest(LocalDate.of(2026, 7, 1))
-    )).isInstanceOfSatisfying(ResponseStatusException.class,
-        exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    List<JournalEntry> entries = accountingService.createCorrectionEntry("M-1", new CreateCorrectionJournalEntryRequest(date));
 
-    verify(voucherNumberService, never()).nextVoucherNumber("R");
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(0L, 80_040L, 20_010L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(100_050L, 0L, 0L);
+    assertThat(entries).allSatisfy(entry -> assertThat(entry.getCorrectionOfVoucherNumber()).isEqualTo("M-1"));
   }
 
   @Test
@@ -2520,14 +2630,16 @@ class AccountingServiceTest {
   }
 
   @Test
-  void rejectsStripeWebsiteSaleWhenVatSplitContainsOreBeforeBooking() {
-    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntries(
-        1001, "pi_fractional_vat", LocalDate.of(2026, 6, 29), 25))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("exact whole-krona net and VAT");
+  void stripeWebsiteSaleSplitsVatInOre() {
+    when(voucherNumberService.nextVoucherNumber("S")).thenReturn("S-1");
 
-    verify(voucherNumberService, never()).nextVoucherNumber("S");
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    accountingService.createStripeExternalSaleEntries(1001, "pi_fractional_vat", LocalDate.of(2026, 6, 29), 25);
+
+    // 1001 / 1.25 = 800.80 net; VAT is the remainder, 200.20.
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1580", "3041", "2611");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(100_100L, 0L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 80_080L, 20_020L);
   }
 
   @Test
@@ -2736,7 +2848,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void supplierInvoiceBookingStopsWhenInvoiceMinorShadowContainsOre() {
+  void supplierInvoiceBookingRejectsOreAmountsThatDoNotBalance() {
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
     SupplierInvoice invoice = new SupplierInvoice(
         supplier,
@@ -2752,14 +2864,14 @@ class AccountingServiceTest {
 
     assertThatThrownBy(() -> accountingService.createSupplierInvoiceEntries(invoice))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+        .hasMessageContaining("nonnegative and balanced");
 
     verify(voucherNumberService, never()).nextVoucherNumber("L");
     verify(journalEntryRepository, never()).save(any(JournalEntry.class));
   }
 
   @Test
-  void supplierInvoiceCancellationStopsWhenPaidMinorShadowContainsOre() {
+  void supplierInvoiceCancellationStopsWhenEvenOneOreIsPaid() {
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
     SupplierInvoice invoice = new SupplierInvoice(
         supplier,
@@ -2776,7 +2888,7 @@ class AccountingServiceTest {
     assertThatThrownBy(() -> accountingService.createSupplierInvoiceCancellationEntries(
         invoice, LocalDate.of(2026, 8, 21)))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+        .hasMessageContaining("Paid supplier invoices cannot be cancelled");
 
     verify(journalEntryRepository, never()).findBySupplierInvoice(invoice);
     verify(voucherNumberService, never()).nextVoucherNumber("R");
@@ -2885,7 +2997,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void cashMethodSupplierPaymentStopsWhenInvoiceVatShadowContainsOre() {
+  void cashMethodSupplierPaymentBooksTheVatShareInOre() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
     SupplierInvoice invoice = new SupplierInvoice(
@@ -2898,14 +3010,15 @@ class AccountingServiceTest {
         250,
         "5420"
     );
-    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_001L);
+    when(voucherNumberService.nextVoucherNumber("LB")).thenReturn("LB-1");
 
-    assertThatThrownBy(() -> accountingService.createSupplierInvoicePaymentEntries(
-        invoice, LocalDate.of(2026, 8, 1), 625, "BANK-1"))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+    accountingService.createSupplierInvoicePaymentEntries(invoice, LocalDate.of(2026, 8, 1), 333, "BANK-1");
 
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    // 250 * 333 / 1250 = 66.60 input VAT, 266.40 cost.
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("5420", "2641", "1930");
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(26_640L, 6_660L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 0L, 33_300L);
   }
 
   @Test
@@ -2930,14 +3043,15 @@ class AccountingServiceTest {
     List<JournalEntry> entries = savedJournalEntries();
 
     assertThat(entries).hasSize(3);
+    // Input VAT so far: 200 * 666/999 = 133.33. After the final payment: 200. This payment: 66.67.
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("5420");
-      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(266));
+      assertThat(entry.getDebit()).isEqualByComparingTo("266.33");
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
-      assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(67));
+      assertThat(entry.getDebit()).isEqualByComparingTo("66.67");
       assertThat(entry.getCredit()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {

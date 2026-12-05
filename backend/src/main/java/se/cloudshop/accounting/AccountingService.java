@@ -3,8 +3,8 @@ package se.cloudshop.accounting;
 import java.math.BigDecimal;
 import static se.cloudshop.accounting.ReportAmounts.reportAmount;
 
+import se.cloudshop.money.OreMath;
 import se.cloudshop.money.ReportMoney;
-import se.cloudshop.money.WholeKronaMath;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -41,6 +41,10 @@ import se.cloudshop.supplier.SupplierInvoice;
 @Service
 @Transactional
 public class AccountingService {
+  /** The old whole-krona limit for one voucher, kept as the limit in ore. */
+  private static final long MAX_VOUCHER_TOTAL_MINOR = Integer.MAX_VALUE * 100L;
+  /** Ore rounding of the VAT settlement (BAS 3740). To be confirmed by the accountant. */
+  static final String ORE_ROUNDING_ACCOUNT = "3740";
 
   private final AccountRepository accountRepository;
   private final JournalEntryRepository journalEntryRepository;
@@ -88,35 +92,24 @@ public class AccountingService {
       return;
     }
 
-    int totalAmount = wholeKronaFromMinor(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "fakturans totalbelopp");
-    int netAmount = wholeKronaFromMinor(invoice.getNetAmountMinor(), invoice.getNetAmount(), "fakturans nettobelopp");
-    int vatAmount = wholeKronaFromMinor(invoice.getVatAmountMinor(), invoice.getVatAmount(), "fakturans momsbelopp");
-    if (totalAmount <= 0 || netAmount < 0 || vatAmount < 0 || (long) netAmount + vatAmount != totalAmount) {
+    long totalMinor = documentMinor(invoice.getTotalAmountMinor(), invoice.getTotalAmount());
+    long netMinor = documentMinor(invoice.getNetAmountMinor(), invoice.getNetAmount());
+    long vatMinor = documentMinor(invoice.getVatAmountMinor(), invoice.getVatAmount());
+    if (totalMinor <= 0 || netMinor < 0 || vatMinor < 0 || Math.addExact(netMinor, vatMinor) != totalMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice amounts must be positive and balanced.");
     }
     String voucherNumber = voucherNumberService.nextVoucherNumber("F");
     Account receivables = account("1510");
     Account sales = account(VatRate.salesAccount(invoice.getVatPercent()));
+    LocalDate date = invoice.getInvoiceDate();
 
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        receivables,
-        voucherNumber,
-        totalAmount,
-        0,
-        "Invoice created",
-        invoice.getInvoiceDate()
-    ));
-    if (netAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          invoice, sales, voucherNumber, 0, netAmount, "Invoice created", invoice.getInvoiceDate()
-      ));
+    book(invoice, null, null, receivables, voucherNumber, totalMinor, 0, "Invoice created", date);
+    if (netMinor > 0) {
+      book(invoice, null, null, sales, voucherNumber, 0, netMinor, "Invoice created", date);
     }
-    if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          invoice, account(VatRate.outputVatAccount(invoice.getVatPercent())), voucherNumber,
-          0, vatAmount, "Invoice created", invoice.getInvoiceDate()
-      ));
+    if (vatMinor > 0) {
+      book(invoice, null, null, account(VatRate.outputVatAccount(invoice.getVatPercent())), voucherNumber,
+          0, vatMinor, "Invoice created", date);
     }
   }
 
@@ -158,34 +151,18 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount cannot be greater than remaining amount.");
     }
 
-    int amount = paidAmount;
+    long amountMinor = Math.multiplyExact((long) paidAmount, 100L);
 
     if (usesCashMethod()) {
-      return createCashMethodPaymentEntries(invoice, voucherDate, amount, receivedAccount);
+      return createCashMethodPaymentEntries(invoice, voucherDate, amountMinor, receivedAccount);
     }
 
     Account bank = account(receivedAccount);
     Account receivables = account("1510");
     String voucherNumber = voucherNumberService.nextVoucherNumber("B");
 
-    JournalEntry bankEntry = journalEntryRepository.save(new JournalEntry(
-        invoice,
-        bank,
-        voucherNumber,
-        amount,
-        0,
-        "Invoice paid",
-        voucherDate
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        receivables,
-        voucherNumber,
-        0,
-        amount,
-        "Invoice paid",
-        voucherDate
-    ));
+    JournalEntry bankEntry = book(invoice, null, null, bank, voucherNumber, amountMinor, 0, "Invoice paid", voucherDate);
+    book(invoice, null, null, receivables, voucherNumber, 0, amountMinor, "Invoice paid", voucherDate);
     return bankEntry;
   }
 
@@ -205,33 +182,19 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund amount cannot be greater than refundable amount.");
     }
 
+    long refundMinor = Math.multiplyExact((long) refundAmount, 100L);
     if (usesCashMethod()) {
-      createCashMethodRefundEntries(invoice, voucherDate, refundAmount);
+      createCashMethodRefundEntries(invoice, voucherDate, refundMinor);
       return;
     }
 
     Account receivables = account("1510");
     Account bank = account("1930");
     String voucherNumber = voucherNumberService.nextVoucherNumber("AR");
+    String description = "Customer refund after credit invoice";
 
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        receivables,
-        voucherNumber,
-        refundAmount,
-        0,
-        "Customer refund after credit invoice",
-        voucherDate
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        bank,
-        voucherNumber,
-        0,
-        refundAmount,
-        "Customer refund after credit invoice",
-        voucherDate
-    ));
+    book(invoice, null, null, receivables, voucherNumber, refundMinor, 0, description, voucherDate);
+    book(invoice, null, null, bank, voucherNumber, 0, refundMinor, description, voucherDate);
   }
 
   @Transactional
@@ -264,50 +227,23 @@ public class AccountingService {
     LocalDate voucherDate = requireExplicitAccountingDate(paymentDate, "Stripe sale date is required.");
     requireUnlockedAccountingDate(voucherDate);
 
-    int netAmount;
-    try {
-      netAmount = WholeKronaMath.exactRatio(totalAmount, 100, 100 + vatPercent);
-    } catch (IllegalArgumentException exception) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_REQUEST,
-          "Stripe sale total cannot be split into exact whole-krona net and VAT amounts.",
-          exception
-      );
-    }
-    int vatAmount = totalAmount - netAmount;
+    // The total includes VAT. Split it once, in ore: net = total * 100 / (100 + rate),
+    // rounded half up, and VAT takes the remainder so the voucher always balances.
+    long totalMinor = Math.multiplyExact((long) totalAmount, 100L);
+    long netMinor = OreMath.roundedRatio(totalMinor, 100, 100L + vatPercent);
+    long vatMinor = Math.subtractExact(totalMinor, netMinor);
     String voucherNumber = voucherNumberService.nextVoucherNumber("S");
     Account stripeReceivable = account("1580");
     Account sales = account(VatRate.salesAccount(vatPercent));
     Account outputVat = account(VatRate.outputVatAccount(vatPercent));
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        stripeReceivable,
-        voucherNumber,
-        totalAmount,
-        0,
-        description,
-        voucherDate
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        sales,
-        voucherNumber,
-        0,
-        netAmount,
-        description,
-        voucherDate
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        outputVat,
-        voucherNumber,
-        0,
-        vatAmount,
-        description,
-        voucherDate
-    ));
+    book(null, null, null, stripeReceivable, voucherNumber, totalMinor, 0, description, voucherDate);
+    book(null, null, null, sales, voucherNumber, 0, netMinor, description, voucherDate);
+    if (vatMinor > 0) {
+      book(null, null, null, outputVat, voucherNumber, 0, vatMinor, description, voucherDate);
+    }
   }
+
 
   public List<JournalEntry> createStripeWebsiteSaleEntry(CreateStripeWebsiteSaleRequest request) {
     createStripeExternalSaleEntries(request.totalAmount(), request.reference(), request.saleDate(), request.effectiveVatPercent());
@@ -358,39 +294,15 @@ public class AccountingService {
     Account bankFees = request.feeAmount() > 0 ? account("6570") : null;
     List<JournalEntry> entries = new ArrayList<>();
 
-    JournalEntry bankEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        bank,
-        voucherNumber,
-        netPayout,
-        0,
-        description,
-        voucherDate
-    ));
-    entries.add(bankEntry);
+    entries.add(book(null, null, null, bank, voucherNumber, OreMath.kronorToMinor(netPayout), 0, description, voucherDate));
 
     if (request.feeAmount() > 0) {
-      entries.add(journalEntryRepository.save(new JournalEntry(
-          null,
-          bankFees,
-          voucherNumber,
-          request.feeAmount(),
-          0,
-          description + " fee",
-          voucherDate
-      )));
+      entries.add(book(null, null, null, bankFees, voucherNumber, OreMath.kronorToMinor(request.feeAmount()), 0,
+          description + " fee", voucherDate));
     }
 
-    JournalEntry stripeEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        stripeReceivable,
-        voucherNumber,
-        0,
-        request.grossAmount(),
-        description,
-        voucherDate
-    ));
-    entries.add(stripeEntry);
+    entries.add(book(null, null, null, stripeReceivable, voucherNumber, 0, OreMath.kronorToMinor(request.grossAmount()),
+        description, voucherDate));
 
     try {
       stripePayoutRepository.saveAndFlush(new StripePayout(
@@ -418,56 +330,33 @@ public class AccountingService {
   public JournalEntry createExpenseEntries(Expense expense) {
     requireUnlockedAccountingDate(expense.getExpenseDate());
 
-    int netAmount = wholeKrona(expense.getNetAmountMinorValue(), "expense net amount");
-    int vatAmount = wholeKrona(expense.getVatAmountMinorValue(), "expense VAT amount");
-    int totalAmount = wholeKrona(expense.getTotalAmountMinorValue(), "expense total amount");
+    long netMinor = expense.getNetAmountMinorValue();
+    long vatMinor = expense.getVatAmountMinorValue();
+    long totalMinor = expense.getTotalAmountMinorValue();
+    if (netMinor < 0 || vatMinor < 0 || Math.addExact(netMinor, vatMinor) != totalMinor) {
+      throw new IllegalArgumentException("Expense amounts must be nonnegative and balanced.");
+    }
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("K");
     Account expenseAccount = account(expense.getCategory());
     Account inputVat = account("2641");
     Account paidFrom = account(expense.getPaidFrom());
+    LocalDate date = expense.getExpenseDate();
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        expense,
-        expenseAccount,
-        voucherNumber,
-        netAmount,
-        0,
-        "Expense: " + expense.getDescription(),
-        expense.getExpenseDate()
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        expense,
-        inputVat,
-        voucherNumber,
-        vatAmount,
-        0,
-        "Expense VAT: " + expense.getDescription(),
-        expense.getExpenseDate()
-    ));
-    return journalEntryRepository.save(new JournalEntry(
-        null,
-        expense,
-        paidFrom,
-        voucherNumber,
-        0,
-        totalAmount,
-        "Expense paid: " + expense.getDescription(),
-        expense.getExpenseDate()
-    ));
+    book(null, expense, null, expenseAccount, voucherNumber, netMinor, 0, "Expense: " + expense.getDescription(), date);
+    book(null, expense, null, inputVat, voucherNumber, vatMinor, 0, "Expense VAT: " + expense.getDescription(), date);
+    return book(null, expense, null, paidFrom, voucherNumber, 0, totalMinor, "Expense paid: " + expense.getDescription(), date);
   }
 
-  private static int wholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new IllegalArgumentException(field + " contains ore that the current accounting API cannot represent safely.");
-    }
-    long amount = amountMinor / 100L;
-    if (amount < Integer.MIN_VALUE || amount > Integer.MAX_VALUE) {
-      throw new IllegalArgumentException(field + " is outside the supported accounting range.");
-    }
-    return (int) amount;
+  private JournalEntry book(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account,
+      String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
+    return journalEntryRepository.save(JournalEntry.ofMinor(
+        invoice, expense, supplierInvoice, account, voucherNumber, debitMinor, creditMinor, description, voucherDate));
+  }
+
+  /** A document amount in ore; rows saved before the ore columns existed only carry whole kronor. */
+  private static long documentMinor(Long amountMinor, int legacyAmount) {
+    return amountMinor == null ? OreMath.kronorToMinor(legacyAmount) : amountMinor;
   }
 
   public void createSupplierInvoiceEntries(SupplierInvoice supplierInvoice) {
@@ -479,9 +368,12 @@ public class AccountingService {
       return;
     }
 
-    int netAmount = wholeKronaFromMinor(supplierInvoice.getNetAmountMinor(), supplierInvoice.getNetAmount(), "leverantörsfakturans nettobelopp");
-    int vatAmount = wholeKronaFromMinor(supplierInvoice.getVatAmountMinor(), supplierInvoice.getVatAmount(), "leverantörsfakturans momsbelopp");
-    int totalAmount = wholeKronaFromMinor(supplierInvoice.getTotalAmountMinor(), supplierInvoice.getTotalAmount(), "leverantörsfakturans totalbelopp");
+    long netMinor = documentMinor(supplierInvoice.getNetAmountMinor(), supplierInvoice.getNetAmount());
+    long vatMinor = documentMinor(supplierInvoice.getVatAmountMinor(), supplierInvoice.getVatAmount());
+    long totalMinor = documentMinor(supplierInvoice.getTotalAmountMinor(), supplierInvoice.getTotalAmount());
+    if (netMinor < 0 || vatMinor < 0 || Math.addExact(netMinor, vatMinor) != totalMinor) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice amounts must be nonnegative and balanced.");
+    }
     requireUnlockedAccountingDate(supplierInvoice.getInvoiceDate());
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("L");
@@ -493,43 +385,16 @@ public class AccountingService {
     String descriptionPrefix = supplierInvoice.isSelfBilling() ? "Self-billing supplier invoice: " : "Supplier invoice: ";
     String description = descriptionPrefix + supplierInvoice.getDescription();
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        null,
-        supplierInvoice,
-        expenseAccount,
-        voucherNumber,
-        netAmount,
-        0,
-        description,
-        supplierInvoice.getInvoiceDate()
-    ));
+    LocalDate date = supplierInvoice.getInvoiceDate();
+    book(null, null, supplierInvoice, expenseAccount, voucherNumber, netMinor, 0, description, date);
 
-    if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          null,
-          null,
-          supplierInvoice,
-          inputVat,
-          voucherNumber,
-          vatAmount,
-          0,
+    if (vatMinor > 0) {
+      book(null, null, supplierInvoice, inputVat, voucherNumber, vatMinor, 0,
           (supplierInvoice.isSelfBilling() ? "Self-billing supplier invoice VAT: " : "Supplier invoice VAT: ") + supplierInvoice.getDescription(),
-          supplierInvoice.getInvoiceDate()
-      ));
+          date);
     }
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        null,
-        supplierInvoice,
-        payables,
-        voucherNumber,
-        0,
-        totalAmount,
-        description,
-        supplierInvoice.getInvoiceDate()
-    ));
+    book(null, null, supplierInvoice, payables, voucherNumber, 0, totalMinor, description, date);
   }
 
   public void createSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate paymentDate) {
@@ -557,8 +422,9 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice payment amount cannot be greater than remaining amount.");
     }
 
+    long paidMinor = OreMath.kronorToMinor(paidAmount);
     if (usesCashMethod()) {
-      createCashMethodSupplierInvoicePaymentEntries(supplierInvoice, voucherDate, paidAmount, reference);
+      createCashMethodSupplierInvoicePaymentEntries(supplierInvoice, voucherDate, paidMinor, reference);
       return;
     }
 
@@ -570,28 +436,8 @@ public class AccountingService {
       description += " " + reference;
     }
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        null,
-        supplierInvoice,
-        payables,
-        voucherNumber,
-        paidAmount,
-        0,
-        description,
-        voucherDate
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        null,
-        supplierInvoice,
-        bank,
-        voucherNumber,
-        0,
-        paidAmount,
-        description,
-        voucherDate
-    ));
+    book(null, null, supplierInvoice, payables, voucherNumber, paidMinor, 0, description, voucherDate);
+    book(null, null, supplierInvoice, bank, voucherNumber, 0, paidMinor, description, voucherDate);
   }
 
   private boolean hasSupplierInvoiceBookingEntries(SupplierInvoice supplierInvoice) {
@@ -623,8 +469,7 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice is required.");
     }
 
-    if (wholeKronaFromMinor(supplierInvoice.getPaidAmountMinor(), supplierInvoice.getPaidAmount(),
-        "leverantörsfakturans tidigare betalt") > 0
+    if (documentMinor(supplierInvoice.getPaidAmountMinor(), supplierInvoice.getPaidAmount()) > 0
         || "paid".equals(supplierInvoice.getStatus()) || "partial".equals(supplierInvoice.getStatus())) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Paid supplier invoices cannot be cancelled without a payment correction.");
     }
@@ -642,7 +487,6 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Supplier invoice has no bookkeeping entries to reverse.");
     }
 
-    validateCorrectionAmounts(originalEntries, "leverantörsfakturans korrigeringspost");
 
     String originalVoucherNumber = originalEntries.get(0).getVoucherNumber();
     boolean alreadyCancelled = journalEntryRepository.findBySupplierInvoice(supplierInvoice).stream()
@@ -658,17 +502,19 @@ public class AccountingService {
         : supplierInvoice.getReference();
     return originalEntries.stream()
         .map(entry -> {
-          JournalEntry correctionEntry = new JournalEntry(
+          // Swap debit and credit exactly, ore included.
+          JournalEntry correctionEntry = JournalEntry.ofMinor(
               null,
               null,
               supplierInvoice,
               account(entry.getAccountNumber()),
               correctionVoucherNumber,
-              reportAccountingWholeKrona(entry.getCreditMinorValue(), "leverantörsfakturans korrigeringsdebet"),
-              reportAccountingWholeKrona(entry.getDebitMinorValue(), "leverantörsfakturans korrigeringskredit"),
+              entry.getCreditMinorValue(),
+              entry.getDebitMinorValue(),
               "Cancellation of supplier invoice " + reference + ": " + entry.getDescription(),
               voucherDate
           );
+
           correctionEntry.setCorrectionOfVoucherNumber(originalVoucherNumber);
           return journalEntryRepository.save(correctionEntry);
         })
@@ -682,36 +528,25 @@ public class AccountingService {
       return;
     }
 
-    int netAmount = Math.abs(wholeKronaFromMinor(creditInvoice.getNetAmountMinor(), creditInvoice.getNetAmount(), "kreditfakturans nettobelopp"));
-    int vatAmount = Math.abs(wholeKronaFromMinor(creditInvoice.getVatAmountMinor(), creditInvoice.getVatAmount(), "kreditfakturans momsbelopp"));
-    int totalAmount = Math.abs(wholeKronaFromMinor(creditInvoice.getTotalAmountMinor(), creditInvoice.getTotalAmount(), "kreditfakturans totalbelopp"));
-    if (totalAmount <= 0 || (long) netAmount + vatAmount != totalAmount) {
+    long netMinor = Math.absExact(documentMinor(creditInvoice.getNetAmountMinor(), creditInvoice.getNetAmount()));
+    long vatMinor = Math.absExact(documentMinor(creditInvoice.getVatAmountMinor(), creditInvoice.getVatAmount()));
+    long totalMinor = Math.absExact(documentMinor(creditInvoice.getTotalAmountMinor(), creditInvoice.getTotalAmount()));
+    if (totalMinor <= 0 || Math.addExact(netMinor, vatMinor) != totalMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Credit invoice amounts must be positive and balanced.");
     }
     String voucherNumber = voucherNumberService.nextVoucherNumber("KR");
     Account receivables = account("1510");
     Account sales = account(VatRate.salesAccount(creditInvoice.getVatPercent()));
+    LocalDate date = creditInvoice.getInvoiceDate();
 
-    if (netAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          creditInvoice, sales, voucherNumber, netAmount, 0, "Credit invoice", creditInvoice.getInvoiceDate()
-      ));
+    if (netMinor > 0) {
+      book(creditInvoice, null, null, sales, voucherNumber, netMinor, 0, "Credit invoice", date);
     }
-    if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          creditInvoice, account(VatRate.outputVatAccount(creditInvoice.getVatPercent())), voucherNumber,
-          vatAmount, 0, "Credit invoice", creditInvoice.getInvoiceDate()
-      ));
+    if (vatMinor > 0) {
+      book(creditInvoice, null, null, account(VatRate.outputVatAccount(creditInvoice.getVatPercent())), voucherNumber,
+          vatMinor, 0, "Credit invoice", date);
     }
-    journalEntryRepository.save(new JournalEntry(
-        creditInvoice,
-        receivables,
-        voucherNumber,
-        0,
-        totalAmount,
-        "Credit invoice",
-        creditInvoice.getInvoiceDate()
-    ));
+    book(creditInvoice, null, null, receivables, voucherNumber, 0, totalMinor, "Credit invoice", date);
   }
 
   public List<JournalEntry> findAllEntries() {
@@ -729,7 +564,8 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Description is required.");
     }
 
-    if (request.amount() <= 0) {
+    long amountMinor = requestMinor(request.amount(), "Amount");
+    if (amountMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Amount must be greater than zero.");
     }
 
@@ -751,24 +587,8 @@ public class AccountingService {
     String voucherNumber = voucherNumberService.nextVoucherNumber("M");
     Account debitAccount = account(request.debitAccountNumber());
     Account creditAccount = account(request.creditAccountNumber());
-    JournalEntry debitEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        debitAccount,
-        voucherNumber,
-        request.amount(),
-        0,
-        request.description(),
-        voucherDate
-    ));
-    JournalEntry creditEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        creditAccount,
-        voucherNumber,
-        0,
-        request.amount(),
-        request.description(),
-        voucherDate
-    ));
+    JournalEntry debitEntry = book(null, null, null, debitAccount, voucherNumber, amountMinor, 0, request.description(), voucherDate);
+    JournalEntry creditEntry = book(null, null, null, creditAccount, voucherNumber, 0, amountMinor, request.description(), voucherDate);
 
     return List.of(debitEntry, creditEntry);
   }
@@ -810,24 +630,11 @@ public class AccountingService {
         ? "Owner equity transaction"
         : transaction.getDescription().trim();
 
-    JournalEntry debitEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        account(transaction.getDebitAccount()),
-        voucherNumber,
-        transaction.getAmount(),
-        0,
-        description,
-        transaction.getDate()
-    ));
-    JournalEntry creditEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        account(transaction.getCreditAccount()),
-        voucherNumber,
-        0,
-        transaction.getAmount(),
-        description,
-        transaction.getDate()
-    ));
+    long amountMinor = OreMath.kronorToMinor(transaction.getAmount());
+    JournalEntry debitEntry = book(null, null, null, account(transaction.getDebitAccount()), voucherNumber,
+        amountMinor, 0, description, transaction.getDate());
+    JournalEntry creditEntry = book(null, null, null, account(transaction.getCreditAccount()), voucherNumber,
+        0, amountMinor, description, transaction.getDate());
 
     return List.of(debitEntry, creditEntry);
   }
@@ -848,10 +655,10 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At least two journal lines are required.");
     }
 
-    validateJournalLines(request.lines(), "Journal");
+    List<long[]> amounts = validateJournalLines(request.lines(), "Journal");
 
-    long totalDebit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::debit).sum();
-    long totalCredit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::credit).sum();
+    long totalDebit = amounts.stream().mapToLong(amount -> amount[0]).reduce(0L, Math::addExact);
+    long totalCredit = amounts.stream().mapToLong(amount -> amount[1]).reduce(0L, Math::addExact);
 
     if (totalDebit <= 0 || totalCredit <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debit and credit must be greater than zero.");
@@ -860,7 +667,7 @@ public class AccountingService {
     if (totalDebit != totalCredit) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Voucher must balance debit and credit.");
     }
-    if (totalDebit > Integer.MAX_VALUE) {
+    if (totalDebit > MAX_VOUCHER_TOTAL_MINOR) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Voucher total exceeds the supported limit.");
     }
 
@@ -868,19 +675,17 @@ public class AccountingService {
     requireUnlockedAccountingDate(voucherDate);
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("M");
-    return request.lines().stream()
-        .map(line -> {
-          return journalEntryRepository.save(new JournalEntry(
-              null,
-              account(line.accountNumber()),
-              voucherNumber,
-              line.debit(),
-              line.credit(),
-              request.description(),
-              voucherDate
-          ));
-        })
-        .toList();
+    return bookLines(request.lines(), amounts, voucherNumber, request.description(), voucherDate);
+  }
+
+  private List<JournalEntry> bookLines(List<CreateManualJournalEntryLineRequest> lines, List<long[]> amounts,
+      String voucherNumber, String description, LocalDate voucherDate) {
+    List<JournalEntry> entries = new ArrayList<>();
+    for (int index = 0; index < lines.size(); index++) {
+      entries.add(book(null, null, null, account(lines.get(index).accountNumber()), voucherNumber,
+          amounts.get(index)[0], amounts.get(index)[1], description, voucherDate));
+    }
+    return entries;
   }
 
   @Transactional
@@ -900,10 +705,10 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At least two opening balance lines are required.");
     }
 
-    validateJournalLines(request.lines(), "Opening balance");
+    List<long[]> amounts = validateJournalLines(request.lines(), "Opening balance");
 
-    long totalDebit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::debit).sum();
-    long totalCredit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::credit).sum();
+    long totalDebit = amounts.stream().mapToLong(amount -> amount[0]).reduce(0L, Math::addExact);
+    long totalCredit = amounts.stream().mapToLong(amount -> amount[1]).reduce(0L, Math::addExact);
 
     if (totalDebit <= 0 || totalCredit <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance needs both debit and credit.");
@@ -912,7 +717,7 @@ public class AccountingService {
     if (totalDebit != totalCredit) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance must balance debit and credit.");
     }
-    if (totalDebit > Integer.MAX_VALUE) {
+    if (totalDebit > MAX_VOUCHER_TOTAL_MINOR) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance total exceeds the supported limit.");
     }
 
@@ -920,19 +725,7 @@ public class AccountingService {
     requireUnlockedAccountingDate(voucherDate);
     String voucherNumber = voucherNumberService.nextVoucherNumber("IB");
 
-    return request.lines().stream()
-        .map(line -> {
-          return journalEntryRepository.save(new JournalEntry(
-              null,
-              account(line.accountNumber()),
-              voucherNumber,
-              line.debit(),
-              line.credit(),
-              description,
-              voucherDate
-          ));
-        })
-        .toList();
+    return bookLines(request.lines(), amounts, voucherNumber, description, voucherDate);
   }
 
   @Transactional
@@ -969,18 +762,17 @@ public class AccountingService {
     LocalDate voucherDate = request.voucherDate();
     requireUnlockedAccountingDate(voucherDate);
 
-    validateCorrectionAmounts(originalEntries, "verifikatets korrigeringspost");
     validateManualCorrectionSource(originalEntries, voucherDate);
 
     String correctionVoucherNumber = voucherNumberService.nextVoucherNumber("R");
     List<JournalEntry> correctionEntries = originalEntries.stream()
         .map(entry -> {
-          JournalEntry correctionEntry = new JournalEntry(
-              null,
+          // Swap debit and credit exactly, ore included.
+          JournalEntry correctionEntry = JournalEntry.ofMinor(
               account(entry.getAccountNumber()),
               correctionVoucherNumber,
-              reportAccountingWholeKrona(entry.getCreditMinorValue(), "verifikatets korrigeringsdebet"),
-              reportAccountingWholeKrona(entry.getDebitMinorValue(), "verifikatets korrigeringskredit"),
+              entry.getCreditMinorValue(),
+              entry.getDebitMinorValue(),
               "Correction of " + voucherNumber + ": " + entry.getDescription(),
               voucherDate
           );
@@ -1025,24 +817,29 @@ public class AccountingService {
     List<JournalEntry> entries = entriesInPeriod.stream()
         .filter(entry -> !vatSettlementVoucherKeys.contains(entry.getVoucherNumber() == null ? "" : entry.getVoucherNumber()))
         .toList();
-    int outputVat = reportVatWholeKrona(entries.stream()
-        .filter(entry -> VatRate.isOutputVatAccount(entry.getAccountNumber()))
-        .mapToLong(this::journalMovementMinor)
-        .sum());
-    int salesBase25 = salesBase(entries, "3041");
-    int salesBase12 = salesBase(entries, "3042");
-    int salesBase6 = salesBase(entries, "3043");
-    int outputVat25 = outputVat(entries, "2611");
-    int outputVat12 = outputVat(entries, "2621");
-    int outputVat6 = outputVat(entries, "2631");
-    int inputVat = reportVatWholeKrona(entries.stream()
-        .filter(entry -> entry.getAccountNumber().equals("2641"))
-        .mapToLong(entry -> Math.subtractExact(entry.getDebitMinorValue(), entry.getCreditMinorValue()))
-        .sum());
+    long outputVat25Minor = accountMovementMinor(entries, "2611");
+    long outputVat12Minor = accountMovementMinor(entries, "2621");
+    long outputVat6Minor = accountMovementMinor(entries, "2631");
+    long inputVatMinor = Math.negateExact(accountMovementMinor(entries, "2641"));
+
+    // Each box is declared in whole kronor, rounded once from its exact amount in ore.
+    int salesBase25 = reportAmount(OreMath.declaredKronor(accountMovementMinor(entries, "3041")));
+    int salesBase12 = reportAmount(OreMath.declaredKronor(accountMovementMinor(entries, "3042")));
+    int salesBase6 = reportAmount(OreMath.declaredKronor(accountMovementMinor(entries, "3043")));
+    int outputVat25 = reportAmount(OreMath.declaredKronor(outputVat25Minor));
+    int outputVat12 = reportAmount(OreMath.declaredKronor(outputVat12Minor));
+    int outputVat6 = reportAmount(OreMath.declaredKronor(outputVat6Minor));
+    int outputVat = reportAmount((long) outputVat25 + outputVat12 + outputVat6);
+    int inputVat = reportAmount(OreMath.declaredKronor(inputVatMinor));
+    int vatToPay = reportAmount((long) outputVat - inputVat);
+    long exactVatToPayMinor = Math.subtractExact(
+        Math.addExact(Math.addExact(outputVat25Minor, outputVat12Minor), outputVat6Minor), inputVatMinor);
+    long roundingDifferenceMinor = Math.subtractExact(exactVatToPayMinor, OreMath.kronorToMinor(vatToPay));
 
     boolean settled = hasVatSettlementForPeriod(periodFrom, periodTo) || !vatSettlementVoucherKeys.isEmpty();
-    return new VatReport(periodFrom, periodTo, outputVat, inputVat, reportAmount((long) outputVat - inputVat), settled,
-        salesBase25, outputVat25, salesBase12, outputVat12, salesBase6, outputVat6);
+    return new VatReport(periodFrom, periodTo, outputVat, inputVat, vatToPay, settled,
+        salesBase25, outputVat25, salesBase12, outputVat12, salesBase6, outputVat6,
+        outputVat25Minor, outputVat12Minor, outputVat6Minor, inputVatMinor, roundingDifferenceMinor);
   }
 
   public VatControlReport createVatControlReport(LocalDate periodFrom, LocalDate periodTo) {
@@ -1073,66 +870,66 @@ public class AccountingService {
           .filter(date -> date != null)
           .min(LocalDate::compareTo)
           .orElse(null);
-      int salesNet = reportAccountingWholeKrona(voucherEntries.stream()
+      long salesNet = voucherEntries.stream()
           .filter(entry -> isSalesAccount(entry.getAccountNumber()))
           .mapToLong(this::journalMovementMinor)
-          .sum(), "momsavstämningens försäljning");
-      int unclassifiedSalesNet = reportAccountingWholeKrona(voucherEntries.stream()
+          .sum();
+      long unclassifiedSalesNet = voucherEntries.stream()
           .filter(entry -> isSalesAccount(entry.getAccountNumber()))
           .filter(entry -> VatRate.salesRate(entry.getAccountNumber()).isEmpty())
           .mapToLong(this::journalMovementMinor)
-          .sum(), "momsavstämningens oklassificerade försäljning");
+          .sum();
       boolean hasUnclassifiedSales = voucherEntries.stream()
           .anyMatch(entry -> isSalesAccount(entry.getAccountNumber())
               && entry.getCreditMinorValue() != entry.getDebitMinorValue()
               && VatRate.salesRate(entry.getAccountNumber()).isEmpty());
-      int outputVat = reportAccountingWholeKrona(voucherEntries.stream()
+      long outputVat = voucherEntries.stream()
           .filter(entry -> VatRate.isOutputVatAccount(entry.getAccountNumber()))
           .mapToLong(this::journalMovementMinor)
-          .sum(), "momsavstämningens utgående moms");
-      int purchaseNet = reportAccountingWholeKrona(voucherEntries.stream()
+          .sum();
+      long purchaseNet = voucherEntries.stream()
           .filter(entry -> isPurchaseOrExpenseAccount(entry.getAccountNumber()))
           .mapToLong(entry -> Math.negateExact(journalMovementMinor(entry)))
-          .sum(), "momsavstämningens inköp");
-      int inputVat = reportAccountingWholeKrona(voucherEntries.stream()
+          .sum();
+      long inputVat = voucherEntries.stream()
           .filter(entry -> "2641".equals(entry.getAccountNumber()))
           .mapToLong(entry -> Math.negateExact(journalMovementMinor(entry)))
-          .sum(), "momsavstämningens ingående moms");
+          .sum();
       long expectedOutputVatTotal = 0;
       for (int rate : List.of(6, 12, 25)) {
         String salesAccount = VatRate.salesAccount(rate);
         String outputVatAccount = VatRate.outputVatAccount(rate);
-        int rateSalesNet = accountMovement(voucherEntries, salesAccount);
-        int rateOutputVat = accountMovement(voucherEntries, outputVatAccount);
+        long rateSalesNet = accountMovementMinor(voucherEntries, salesAccount);
+        long rateOutputVat = accountMovementMinor(voucherEntries, outputVatAccount);
         // Round once on the aggregated tax base. Rounding each journal line
         // separately can understate VAT when several small lines share a rate.
-        int rateExpectedOutputVat = WholeKronaMath.roundedRatio(rateSalesNet, rate, 100);
+        long rateExpectedOutputVat = OreMath.roundedRatio(rateSalesNet, rate, 100);
         expectedOutputVatTotal += rateExpectedOutputVat;
 
-        if (rateSalesNet != 0 && rateOutputVat == 0 && rateExpectedOutputVat != 0) {
-          issues.add(new VatControlIssue(
+        if (rateSalesNet != 0 && rateOutputVat == 0 && Math.abs(rateExpectedOutputVat) > VAT_CONTROL_TOLERANCE_MINOR) {
+          issues.add(vatIssue(
               "critical", "sales_without_output_vat", voucherNumber, voucherDate,
               rateSalesNet, rateOutputVat, rateExpectedOutputVat, purchaseNet, inputVat,
-              vatAt25Percent(purchaseNet), rateExpectedOutputVat,
+              vatAt25PercentMinor(purchaseNet), rateExpectedOutputVat,
               "Sales on account " + salesAccount + " have no output VAT on account " + outputVatAccount + "."
           ));
-        } else if (rateSalesNet != 0 && Math.abs((long) rateOutputVat - rateExpectedOutputVat) > 1) {
-          issues.add(new VatControlIssue(
+        } else if (rateSalesNet != 0 && Math.abs(rateOutputVat - rateExpectedOutputVat) > VAT_CONTROL_TOLERANCE_MINOR) {
+          issues.add(vatIssue(
               "critical", "output_vat_difference", voucherNumber, voucherDate,
               rateSalesNet, rateOutputVat, rateExpectedOutputVat, purchaseNet, inputVat,
-              vatAt25Percent(purchaseNet), reportAmount((long) rateOutputVat - rateExpectedOutputVat),
+              vatAt25PercentMinor(purchaseNet), rateOutputVat - rateExpectedOutputVat,
               "Output VAT on account " + outputVatAccount + " differs from the expected amount for " + rate + "% sales."
           ));
         } else if (rateSalesNet == 0 && rateOutputVat != 0 && salesNet != 0) {
-          issues.add(new VatControlIssue(
+          issues.add(vatIssue(
               "critical", "output_vat_difference", voucherNumber, voucherDate,
-              salesNet, rateOutputVat, 0, purchaseNet, inputVat, vatAt25Percent(purchaseNet), rateOutputVat,
+              salesNet, rateOutputVat, 0, purchaseNet, inputVat, vatAt25PercentMinor(purchaseNet), rateOutputVat,
               "Output VAT is posted to account " + outputVatAccount + " without sales on its matching " + salesAccount + " account."
           ));
         }
       }
-      int expectedOutputVat = reportAmount(expectedOutputVatTotal);
-      int expectedMaxInputVat = vatAt25Percent(purchaseNet);
+      long expectedOutputVat = expectedOutputVatTotal;
+      long expectedMaxInputVat = vatAt25PercentMinor(purchaseNet);
 
       totalSalesNet += salesNet;
       totalOutputVat += outputVat;
@@ -1141,7 +938,7 @@ public class AccountingService {
       totalInputVat += inputVat;
 
       if (hasUnclassifiedSales) {
-        issues.add(new VatControlIssue(
+        issues.add(vatIssue(
             "critical",
             "unclassified_sales_vat",
             voucherNumber,
@@ -1156,7 +953,7 @@ public class AccountingService {
             "Sales use an account without a configured VAT rate. Confirm the treatment and map the account before filing."
         ));
       } else if (salesNet == 0 && outputVat != 0) {
-        issues.add(new VatControlIssue(
+        issues.add(vatIssue(
             "warning",
             "output_vat_without_sales",
             voucherNumber,
@@ -1173,7 +970,7 @@ public class AccountingService {
       }
 
       if (purchaseNet >= 0 && inputVat < 0) {
-        issues.add(new VatControlIssue(
+        issues.add(vatIssue(
             "critical",
             "negative_input_vat",
             voucherNumber,
@@ -1188,7 +985,7 @@ public class AccountingService {
             "Input VAT on 2641 is negative while the purchase amount is not negative."
         ));
       } else if (purchaseNet > 0 && inputVat == 0) {
-        issues.add(new VatControlIssue(
+        issues.add(vatIssue(
             "warning",
             "purchase_without_input_vat",
             voucherNumber,
@@ -1202,8 +999,8 @@ public class AccountingService {
             -expectedMaxInputVat,
             "Purchase or expense is booked without input VAT on 2641. Confirm VAT-free, reverse-charge or non-deductible VAT before filing."
         ));
-      } else if (purchaseNet > 0 && inputVat > expectedMaxInputVat + 1) {
-        issues.add(new VatControlIssue(
+      } else if (purchaseNet > 0 && inputVat > expectedMaxInputVat + VAT_CONTROL_TOLERANCE_MINOR) {
+        issues.add(vatIssue(
             "critical",
             "input_vat_too_high",
             voucherNumber,
@@ -1218,7 +1015,7 @@ public class AccountingService {
             "Input VAT is higher than 25 percent of booked purchase/expense."
         ));
       } else if (purchaseNet == 0 && inputVat != 0) {
-        issues.add(new VatControlIssue(
+        issues.add(vatIssue(
             "warning",
             "input_vat_without_purchase",
             voucherNumber,
@@ -1235,8 +1032,8 @@ public class AccountingService {
       }
     }
 
-    int expectedOutputVat = reportAmount(totalExpectedOutputVat);
-    int expectedMaxInputVat = vatAt25Percent(reportAmount(totalPurchaseNet));
+    long expectedOutputVat = totalExpectedOutputVat;
+    long expectedMaxInputVat = vatAt25PercentMinor(totalPurchaseNet);
     int criticalIssueCount = (int) issues.stream().filter(issue -> "critical".equals(issue.severity())).count();
     int warningIssueCount = (int) issues.stream().filter(issue -> "warning".equals(issue.severity())).count();
 
@@ -1244,14 +1041,14 @@ public class AccountingService {
         periodFrom,
         periodTo,
         voucherGroups.size(),
-        reportAmount(totalSalesNet),
-        reportAmount(totalOutputVat),
-        expectedOutputVat,
-        reportAmount((long) totalOutputVat - expectedOutputVat),
-        reportAmount(totalPurchaseNet),
-        reportAmount(totalInputVat),
-        expectedMaxInputVat,
-        reportAmount((long) totalOutputVat - totalInputVat),
+        ReportMoney.kronor(totalSalesNet),
+        ReportMoney.kronor(totalOutputVat),
+        ReportMoney.kronor(expectedOutputVat),
+        ReportMoney.kronor(totalOutputVat - expectedOutputVat),
+        ReportMoney.kronor(totalPurchaseNet),
+        ReportMoney.kronor(totalInputVat),
+        ReportMoney.kronor(expectedMaxInputVat),
+        ReportMoney.kronor(totalOutputVat - totalInputVat),
         criticalIssueCount,
         warningIssueCount,
         issues.stream()
@@ -1277,7 +1074,8 @@ public class AccountingService {
     requireUnlockedAccountingDate(settlementDate);
 
     VatReport report = createVatReport(request.periodFrom(), request.periodTo());
-    if (report.outputVat() == 0 && report.inputVat() == 0) {
+    if (report.outputVat25Minor() == 0 && report.outputVat12Minor() == 0 && report.outputVat6Minor() == 0
+        && report.inputVatMinor() == 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VAT period is already settled or has no VAT to settle.");
     }
 
@@ -1311,15 +1109,22 @@ public class AccountingService {
     Account vatReceivable = account("1650");
     List<JournalEntry> entries = new ArrayList<>();
 
-    addVatClearingEntry(entries, outputVat25, voucherNumber, report.outputVat25(), true, description, settlementDate);
-    addVatClearingEntry(entries, outputVat12, voucherNumber, report.outputVat12(), true, description, settlementDate);
-    addVatClearingEntry(entries, outputVat6, voucherNumber, report.outputVat6(), true, description, settlementDate);
-    addVatClearingEntry(entries, inputVat, voucherNumber, report.inputVat(), false, description, settlementDate);
+    // The VAT accounts are cleared with their exact balances in ore. 2650/1650 get the
+    // declared amount in whole kronor, and the difference goes to the ore rounding account.
+    addVatClearingEntry(entries, outputVat25, voucherNumber, report.outputVat25Minor(), true, description, settlementDate);
+    addVatClearingEntry(entries, outputVat12, voucherNumber, report.outputVat12Minor(), true, description, settlementDate);
+    addVatClearingEntry(entries, outputVat6, voucherNumber, report.outputVat6Minor(), true, description, settlementDate);
+    addVatClearingEntry(entries, inputVat, voucherNumber, report.inputVatMinor(), false, description, settlementDate);
 
-    if (report.vatToPay() > 0) {
-      entries.add(journalEntryRepository.save(new JournalEntry(null, vatPayable, voucherNumber, 0, report.vatToPay(), description, settlementDate)));
-    } else if (report.vatToPay() < 0) {
-      entries.add(journalEntryRepository.save(new JournalEntry(null, vatReceivable, voucherNumber, Math.abs(report.vatToPay()), 0, description, settlementDate)));
+    long declaredMinor = OreMath.kronorToMinor(report.vatToPay());
+    if (declaredMinor > 0) {
+      entries.add(book(null, null, null, vatPayable, voucherNumber, 0, declaredMinor, description, settlementDate));
+    } else if (declaredMinor < 0) {
+      entries.add(book(null, null, null, vatReceivable, voucherNumber, Math.negateExact(declaredMinor), 0, description, settlementDate));
+    }
+    if (report.roundingDifferenceMinor() != 0) {
+      addVatClearingEntry(entries, account(ORE_ROUNDING_ACCOUNT), voucherNumber, report.roundingDifferenceMinor(), false,
+          description + " ore rounding", settlementDate);
     }
 
     return entries;
@@ -1432,20 +1237,22 @@ public class AccountingService {
     Account taxClearing = account(vatTaxClearingAccountNumber());
     Account vatPayable = account("2650");
     Account vatReceivable = account("1650");
-    int amount = Math.abs(vatAmount);
+    // The declared VAT is always whole kronor, so the payment is too.
+    long amount = Math.absExact(OreMath.kronorToMinor(vatAmount));
     List<JournalEntry> entries = new ArrayList<>();
 
     if (vatAmount > 0) {
-      entries.add(journalEntryRepository.save(new JournalEntry(null, vatPayable, voucherNumber, amount, 0, description, voucherDate)));
-      entries.add(journalEntryRepository.save(new JournalEntry(null, taxClearing, voucherNumber, 0, amount, description, voucherDate)));
-      entries.add(journalEntryRepository.save(new JournalEntry(null, taxClearing, voucherNumber, amount, 0, description, voucherDate)));
-      entries.add(journalEntryRepository.save(new JournalEntry(null, bank, voucherNumber, 0, amount, description, voucherDate)));
+      entries.add(book(null, null, null, vatPayable, voucherNumber, amount, 0, description, voucherDate));
+      entries.add(book(null, null, null, taxClearing, voucherNumber, 0, amount, description, voucherDate));
+      entries.add(book(null, null, null, taxClearing, voucherNumber, amount, 0, description, voucherDate));
+      entries.add(book(null, null, null, bank, voucherNumber, 0, amount, description, voucherDate));
     } else {
-      entries.add(journalEntryRepository.save(new JournalEntry(null, taxClearing, voucherNumber, amount, 0, description, voucherDate)));
-      entries.add(journalEntryRepository.save(new JournalEntry(null, vatReceivable, voucherNumber, 0, amount, description, voucherDate)));
-      entries.add(journalEntryRepository.save(new JournalEntry(null, bank, voucherNumber, amount, 0, description, voucherDate)));
-      entries.add(journalEntryRepository.save(new JournalEntry(null, taxClearing, voucherNumber, 0, amount, description, voucherDate)));
+      entries.add(book(null, null, null, taxClearing, voucherNumber, amount, 0, description, voucherDate));
+      entries.add(book(null, null, null, vatReceivable, voucherNumber, 0, amount, description, voucherDate));
+      entries.add(book(null, null, null, bank, voucherNumber, amount, 0, description, voucherDate));
+      entries.add(book(null, null, null, taxClearing, voucherNumber, 0, amount, description, voucherDate));
     }
+
 
     return entries;
   }
@@ -1477,12 +1284,10 @@ public class AccountingService {
                 .filter(description -> description != null && !description.isBlank())
                 .findFirst()
                 .orElse(""),
-            reportAccountingWholeKrona(
-                entry.getValue().stream().mapToLong(JournalEntry::getDebitMinorValue).reduce(0L, Math::addExact),
-                "momsbevisets debetsumma"),
-            reportAccountingWholeKrona(
-                entry.getValue().stream().mapToLong(JournalEntry::getCreditMinorValue).reduce(0L, Math::addExact),
-                "momsbevisets kreditsumma")
+            ReportMoney.kronor(
+                entry.getValue().stream().mapToLong(JournalEntry::getDebitMinorValue).reduce(0L, Math::addExact)),
+            ReportMoney.kronor(
+                entry.getValue().stream().mapToLong(JournalEntry::getCreditMinorValue).reduce(0L, Math::addExact))
         ))
         .toList();
   }
@@ -1603,29 +1408,16 @@ public class AccountingService {
     if (preview.amount().signum() <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Year result is 0 SEK. No annual result voucher is needed.");
     }
-    // Journal rows are still whole kronor until the journal core takes ore (plan step 2-3).
-    int amount = reportAccountingWholeKrona(preview.amount().movePointRight(2).longValueExact(), "årsresultatet");
+    // The year result is booked exactly, ore included.
+    long amountMinor = OreMath.toMinor(preview.amount());
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("BR");
     String description = annualResultDescription(preview.year());
-    JournalEntry debitEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        account(preview.debitAccountNumber()),
-        voucherNumber,
-        amount,
-        0,
-        description,
-        preview.voucherDate()
-    ));
-    JournalEntry creditEntry = journalEntryRepository.save(new JournalEntry(
-        null,
-        account(preview.creditAccountNumber()),
-        voucherNumber,
-        0,
-        amount,
-        description,
-        preview.voucherDate()
-    ));
+    JournalEntry debitEntry = book(null, null, null, account(preview.debitAccountNumber()), voucherNumber,
+        amountMinor, 0, description, preview.voucherDate());
+    JournalEntry creditEntry = book(null, null, null, account(preview.creditAccountNumber()), voucherNumber,
+        0, amountMinor, description, preview.voucherDate());
+
 
     return List.of(debitEntry, creditEntry);
   }
@@ -3243,93 +3035,73 @@ public class AccountingService {
     return "Annual result " + year;
   }
 
-  private JournalEntry createCashMethodPaymentEntries(Order invoice, LocalDate voucherDate, int paidAmount, String receivedAccount) {
-    int amount = Math.min(paidAmount, invoice.getRemainingAmount());
+  private JournalEntry createCashMethodPaymentEntries(Order invoice, LocalDate voucherDate, long paidMinor, String receivedAccount) {
+    long remainingMinor = invoice.hasRemainingAmount() ? invoice.getRemainingAmountMinor() : 0L;
+    long amount = Math.min(paidMinor, remainingMinor);
     if (amount <= 0) {
       return null;
     }
 
-    int vatAmount = cashMethodVatForPayment(invoice, amount);
-    int netAmount = amount - vatAmount;
+    long vatAmount = cashMethodVatForPayment(invoice, amount);
+    long netAmount = Math.subtractExact(amount, vatAmount);
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("B");
     Account bank = account(receivedAccount);
     Account sales = account(VatRate.salesAccount(invoice.getVatPercent()));
+    String description = "Invoice paid - cash method";
 
-    JournalEntry bankEntry = journalEntryRepository.save(new JournalEntry(
-        invoice,
-        bank,
-        voucherNumber,
-        amount,
-        0,
-        "Invoice paid - cash method",
-        voucherDate
-    ));
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        sales,
-        voucherNumber,
-        0,
-        netAmount,
-        "Invoice paid - cash method",
-        voucherDate
-    ));
+    JournalEntry bankEntry = book(invoice, null, null, bank, voucherNumber, amount, 0, description, voucherDate);
+    if (netAmount > 0) {
+      book(invoice, null, null, sales, voucherNumber, 0, netAmount, description, voucherDate);
+    }
     if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          invoice, account(VatRate.outputVatAccount(invoice.getVatPercent())), voucherNumber,
-          0, vatAmount, "Invoice paid - cash method", voucherDate
-      ));
+      book(invoice, null, null, account(VatRate.outputVatAccount(invoice.getVatPercent())), voucherNumber,
+          0, vatAmount, description, voucherDate);
     }
     return bankEntry;
   }
 
-  private void createCashMethodRefundEntries(Order invoice, LocalDate voucherDate, int refundAmount) {
-    int amount = Math.min(refundAmount, invoice.getRefundableAmount());
+  private void createCashMethodRefundEntries(Order invoice, LocalDate voucherDate, long refundMinor) {
+    long amount = Math.min(refundMinor, refundableMinor(invoice));
     if (amount <= 0) {
       return;
     }
 
-    int vatAmount = cashMethodVatForRefund(invoice, amount);
-    int netAmount = amount - vatAmount;
+    long vatAmount = cashMethodVatForRefund(invoice, amount);
+    long netAmount = Math.subtractExact(amount, vatAmount);
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("AR");
     Account sales = account(VatRate.salesAccount(invoice.getVatPercent()));
     Account bank = account("1930");
+    String description = "Customer refund - cash method";
 
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        sales,
-        voucherNumber,
-        netAmount,
-        0,
-        "Customer refund - cash method",
-        voucherDate
-    ));
-    if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          invoice, account(VatRate.outputVatAccount(invoice.getVatPercent())), voucherNumber,
-          vatAmount, 0, "Customer refund - cash method", voucherDate
-      ));
+    if (netAmount > 0) {
+      book(invoice, null, null, sales, voucherNumber, netAmount, 0, description, voucherDate);
     }
-    journalEntryRepository.save(new JournalEntry(
-        invoice,
-        bank,
-        voucherNumber,
-        0,
-        amount,
-        "Customer refund - cash method",
-        voucherDate
-    ));
+    if (vatAmount > 0) {
+      book(invoice, null, null, account(VatRate.outputVatAccount(invoice.getVatPercent())), voucherNumber,
+          vatAmount, 0, description, voucherDate);
+    }
+    book(invoice, null, null, bank, voucherNumber, 0, amount, description, voucherDate);
   }
 
-  private void createCashMethodSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate voucherDate, int paidAmount, String reference) {
-    int amount = Math.min(paidAmount, supplierInvoice.getRemainingAmount());
+  private static long refundableMinor(Order invoice) {
+    if (!"CREDITED".equals(invoice.getStatus())) {
+      return 0L;
+    }
+    long paid = documentMinor(invoice.getPaidAmountMinor(), invoice.getPaidAmount());
+    long refunded = documentMinor(invoice.getRefundedAmountMinor(), invoice.getRefundedAmount());
+    return Math.max(Math.subtractExact(paid, refunded), 0L);
+  }
+
+  private void createCashMethodSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate voucherDate, long paidMinor, String reference) {
+    long amount = Math.min(paidMinor, supplierInvoice.getRemainingAmountMinor());
     if (amount <= 0) {
       return;
     }
 
-    int vatAmount = cashMethodVatForSupplierInvoicePayment(supplierInvoice, amount);
-    int netAmount = amount - vatAmount;
+    long vatAmount = cashMethodVatForSupplierInvoicePayment(supplierInvoice, amount);
+    long netAmount = Math.subtractExact(amount, vatAmount);
     String voucherNumber = voucherNumberService.nextVoucherNumber("LB");
     Account expenseAccount = account(supplierInvoice.getCategory() == null || supplierInvoice.getCategory().isBlank()
         ? "5420"
@@ -3341,123 +3113,83 @@ public class AccountingService {
       description += " " + reference;
     }
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        null,
-        supplierInvoice,
-        expenseAccount,
-        voucherNumber,
-        netAmount,
-        0,
-        description,
-        voucherDate
-    ));
+    if (netAmount > 0) {
+      book(null, null, supplierInvoice, expenseAccount, voucherNumber, netAmount, 0, description, voucherDate);
+    }
 
     if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
-          null,
-          null,
-          supplierInvoice,
-          inputVat,
-          voucherNumber,
-          vatAmount,
-          0,
-          "Supplier invoice VAT - cash method: " + supplierInvoice.getDescription(),
-          voucherDate
-      ));
+      book(null, null, supplierInvoice, inputVat, voucherNumber, vatAmount, 0,
+          "Supplier invoice VAT - cash method: " + supplierInvoice.getDescription(), voucherDate);
     }
 
-    journalEntryRepository.save(new JournalEntry(
-        null,
-        null,
-        supplierInvoice,
-        bank,
-        voucherNumber,
-        0,
-        amount,
-        description,
-        voucherDate
-    ));
+    book(null, null, supplierInvoice, bank, voucherNumber, 0, amount, description, voucherDate);
   }
 
-  private int cashMethodVatForPayment(Order invoice, int paidAmount) {
-    int invoiceTotal = wholeKronaFromMinor(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "fakturans totalbelopp");
-    int invoiceVat = wholeKronaFromMinor(invoice.getVatAmountMinor(), invoice.getVatAmount(), "fakturans momsbelopp");
+  // Cash method VAT follows the payments. The VAT booked so far is always the invoice VAT
+  // times the share paid so far, rounded once to whole ore, so the parts add up to the
+  // invoice VAT exactly when the invoice is fully paid.
+  private long cashMethodVatForPayment(Order invoice, long paidMinor) {
+    long invoiceTotal = documentMinor(invoice.getTotalAmountMinor(), invoice.getTotalAmount());
+    long invoiceVat = documentMinor(invoice.getVatAmountMinor(), invoice.getVatAmount());
+    long previouslyPaid = Math.max(documentMinor(invoice.getPaidAmountMinor(), invoice.getPaidAmount()), 0L);
+    return cashMethodVatShare(invoiceVat, invoiceTotal, previouslyPaid, paidMinor, invoiceTotal);
+  }
+
+  private long cashMethodVatForRefund(Order invoice, long refundMinor) {
+    long invoiceTotal = documentMinor(invoice.getTotalAmountMinor(), invoice.getTotalAmount());
+    long invoiceVat = documentMinor(invoice.getVatAmountMinor(), invoice.getVatAmount());
+    long previouslyRefunded = Math.max(documentMinor(invoice.getRefundedAmountMinor(), invoice.getRefundedAmount()), 0L);
+    long paid = Math.max(documentMinor(invoice.getPaidAmountMinor(), invoice.getPaidAmount()), 0L);
+    return cashMethodVatShare(invoiceVat, invoiceTotal, previouslyRefunded, refundMinor, paid);
+  }
+
+  private long cashMethodVatForSupplierInvoicePayment(SupplierInvoice supplierInvoice, long paidMinor) {
+    long invoiceTotal = documentMinor(supplierInvoice.getTotalAmountMinor(), supplierInvoice.getTotalAmount());
+    long invoiceVat = documentMinor(supplierInvoice.getVatAmountMinor(), supplierInvoice.getVatAmount());
+    long previouslyPaid = Math.max(documentMinor(supplierInvoice.getPaidAmountMinor(), supplierInvoice.getPaidAmount()), 0L);
+    return cashMethodVatShare(invoiceVat, invoiceTotal, previouslyPaid, paidMinor, invoiceTotal);
+  }
+
+  private static long cashMethodVatShare(long invoiceVat, long invoiceTotal, long before, long amount, long cap) {
     if (invoiceTotal <= 0 || invoiceVat <= 0) {
-      return 0;
+      return 0L;
     }
-
-    int previouslyPaid = Math.max(wholeKronaFromMinor(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "fakturans tidigare betalt"), 0);
-    int paidAfterThisPayment = (int) Math.min((long) previouslyPaid + paidAmount, invoiceTotal);
-    int previousVat = WholeKronaMath.roundedRatio(invoiceVat, previouslyPaid, invoiceTotal);
-    int vatAfterThisPayment = WholeKronaMath.roundedRatio(invoiceVat, paidAfterThisPayment, invoiceTotal);
-    return Math.max(vatAfterThisPayment - previousVat, 0);
+    long after = Math.min(Math.addExact(before, amount), cap);
+    long vatBefore = OreMath.roundedRatio(invoiceVat, before, invoiceTotal);
+    long vatAfter = OreMath.roundedRatio(invoiceVat, after, invoiceTotal);
+    return Math.max(vatAfter - vatBefore, 0L);
   }
 
-  private int cashMethodVatForRefund(Order invoice, int refundAmount) {
-    int invoiceTotal = wholeKronaFromMinor(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "fakturans totalbelopp");
-    int invoiceVat = wholeKronaFromMinor(invoice.getVatAmountMinor(), invoice.getVatAmount(), "fakturans momsbelopp");
-    if (invoiceTotal <= 0 || invoiceVat <= 0) {
-      return 0;
-    }
-
-    int previouslyRefunded = Math.max(wholeKronaFromMinor(invoice.getRefundedAmountMinor(), invoice.getRefundedAmount(), "fakturans tidigare återbetalt"), 0);
-    int paidAmount = Math.max(wholeKronaFromMinor(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "fakturans betalt"), 0);
-    int refundedAfterThisRefund = (int) Math.min((long) previouslyRefunded + refundAmount, paidAmount);
-    int previousVat = WholeKronaMath.roundedRatio(invoiceVat, previouslyRefunded, invoiceTotal);
-    int vatAfterThisRefund = WholeKronaMath.roundedRatio(invoiceVat, refundedAfterThisRefund, invoiceTotal);
-    return Math.max(vatAfterThisRefund - previousVat, 0);
-  }
-
-  private int cashMethodVatForSupplierInvoicePayment(SupplierInvoice supplierInvoice, int paidAmount) {
-    int invoiceTotal = wholeKronaFromMinor(supplierInvoice.getTotalAmountMinor(), supplierInvoice.getTotalAmount(), "leverantörsfakturans totalbelopp");
-    int invoiceVat = wholeKronaFromMinor(supplierInvoice.getVatAmountMinor(), supplierInvoice.getVatAmount(), "leverantörsfakturans momsbelopp");
-    if (invoiceTotal <= 0 || invoiceVat <= 0) {
-      return 0;
-    }
-
-    int previouslyPaid = Math.max(wholeKronaFromMinor(supplierInvoice.getPaidAmountMinor(), supplierInvoice.getPaidAmount(), "leverantörsfakturans tidigare betalt"), 0);
-    int paidAfterThisPayment = (int) Math.min((long) previouslyPaid + paidAmount, invoiceTotal);
-    int previousVat = WholeKronaMath.roundedRatio(invoiceVat, previouslyPaid, invoiceTotal);
-    int vatAfterThisPayment = WholeKronaMath.roundedRatio(invoiceVat, paidAfterThisPayment, invoiceTotal);
-    return Math.max(vatAfterThisPayment - previousVat, 0);
-  }
 
   private boolean usesCashMethod() {
     return "CASH_METHOD".equals(settingsService.getSettings().getAccountingMethod());
   }
 
-  private int vatAt25Percent(int netAmount) {
-    return WholeKronaMath.roundedRatio(netAmount, 25, 100);
+  /** Amounts in the VAT control are compared in ore; a difference up to 1 SEK is tolerated. */
+  private static final long VAT_CONTROL_TOLERANCE_MINOR = 100L;
+
+  private static long vatAt25PercentMinor(long netMinor) {
+    return OreMath.roundedRatio(netMinor, 25, 100);
   }
 
-  private int salesBase(List<JournalEntry> entries, String accountNumber) {
-    return reportVatWholeKrona(entries.stream()
-        .filter(entry -> accountNumber.equals(entry.getAccountNumber()))
-        .mapToLong(this::journalMovementMinor)
-        .sum());
+  private static VatControlIssue vatIssue(String severity, String issueType, String voucherNumber, LocalDate voucherDate,
+      long salesNet, long outputVat, long expectedOutputVat, long purchaseNet, long inputVat, long expectedMaxInputVat,
+      long difference, String message) {
+    return new VatControlIssue(severity, issueType, voucherNumber, voucherDate,
+        ReportMoney.kronor(salesNet), ReportMoney.kronor(outputVat), ReportMoney.kronor(expectedOutputVat),
+        ReportMoney.kronor(purchaseNet), ReportMoney.kronor(inputVat), ReportMoney.kronor(expectedMaxInputVat),
+        ReportMoney.kronor(difference), message);
   }
 
-  private int outputVat(List<JournalEntry> entries, String accountNumber) {
-    return reportVatWholeKrona(entries.stream()
+  private long accountMovementMinor(List<JournalEntry> entries, String accountNumber) {
+    return entries.stream()
         .filter(entry -> accountNumber.equals(entry.getAccountNumber()))
         .mapToLong(this::journalMovementMinor)
-        .sum());
+        .reduce(0L, Math::addExact);
   }
 
   private long journalMovementMinor(JournalEntry entry) {
     return Math.subtractExact(entry.getCreditMinorValue(), entry.getDebitMinorValue());
-  }
-
-  private int reportVatWholeKrona(long amountMinor) {
-    return reportAccountingWholeKrona(amountMinor, "momsrapportens belopp");
-  }
-
-  private void validateCorrectionAmounts(List<JournalEntry> entries, String field) {
-    for (JournalEntry entry : entries) {
-      reportAccountingWholeKrona(entry.getDebitMinorValue(), field + " debet");
-      reportAccountingWholeKrona(entry.getCreditMinorValue(), field + " kredit");
-    }
   }
 
   private void validateManualCorrectionSource(List<JournalEntry> entries, LocalDate correctionDate) {
@@ -3485,21 +3217,6 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
           "Original voucher is not balanced in minor units.");
     }
-  }
-
-  private int reportAccountingWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Rapporten innehåller ören i " + field + " som den nuvarande kronrapporten inte kan representera. Rapporten har stoppats.");
-    }
-    return reportAmount(amountMinor / 100L);
-  }
-
-  private int wholeKronaFromMinor(Long amountMinor, int legacyAmount, String field) {
-    long valueMinor = amountMinor == null
-        ? Math.multiplyExact((long) legacyAmount, 100L)
-        : amountMinor;
-    return reportAccountingWholeKrona(valueMinor, field);
   }
 
   private String sieString(String value) {
@@ -3547,13 +3264,6 @@ public class AccountingService {
     return accountNumber != null && accountNumber.startsWith("3");
   }
 
-  private int accountMovement(List<JournalEntry> entries, String accountNumber) {
-    return reportVatWholeKrona(entries.stream()
-        .filter(entry -> accountNumber.equals(entry.getAccountNumber()))
-        .mapToLong(this::journalMovementMinor)
-        .sum());
-  }
-
   private boolean isPurchaseOrExpenseAccount(String accountNumber) {
     return accountNumber != null
         && (accountNumber.startsWith("4") || accountNumber.startsWith("5") || accountNumber.startsWith("6"));
@@ -3569,22 +3279,19 @@ public class AccountingService {
         .anyMatch(description -> description.startsWith("VAT settlement"));
   }
 
-  private void addVatClearingEntry(List<JournalEntry> entries, Account account, String voucherNumber, int balance, boolean creditPositive, String description, LocalDate settlementDate) {
-    if (balance == 0) {
+  /**
+   * Books balanceMinor so that it is cleared: a credit balance (creditPositive) is debited, a
+   * debit balance is credited. With creditPositive false a positive amount is credited.
+   */
+  private void addVatClearingEntry(List<JournalEntry> entries, Account account, String voucherNumber, long balanceMinor, boolean creditPositive, String description, LocalDate settlementDate) {
+    if (balanceMinor == 0) {
       return;
     }
 
-    int debit = 0;
-    int credit = 0;
-    if (creditPositive) {
-      debit = balance > 0 ? balance : 0;
-      credit = balance < 0 ? Math.abs(balance) : 0;
-    } else {
-      credit = balance > 0 ? balance : 0;
-      debit = balance < 0 ? Math.abs(balance) : 0;
-    }
-
-    entries.add(journalEntryRepository.save(new JournalEntry(null, account, voucherNumber, debit, credit, description, settlementDate)));
+    long amount = Math.absExact(balanceMinor);
+    boolean debitSide = creditPositive == (balanceMinor > 0);
+    entries.add(book(null, null, null, account, voucherNumber, debitSide ? amount : 0, debitSide ? 0 : amount,
+        description, settlementDate));
   }
 
   private boolean isWithinPeriod(LocalDate voucherDate, LocalDate periodFrom, LocalDate periodTo) {
@@ -3642,7 +3349,9 @@ public class AccountingService {
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Account " + number + " is missing."));
   }
 
-  private void validateJournalLines(List<CreateManualJournalEntryLineRequest> lines, String label) {
+  /** Validates the lines and returns each line's {debit, credit} in ore. */
+  private List<long[]> validateJournalLines(List<CreateManualJournalEntryLineRequest> lines, String label) {
+    List<long[]> amounts = new ArrayList<>();
     for (int index = 0; index < lines.size(); index++) {
       CreateManualJournalEntryLineRequest line = lines.get(index);
       int rowNumber = index + 1;
@@ -3655,19 +3364,37 @@ public class AccountingService {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " needs an account.");
       }
 
-      if (line.debit() < 0 || line.credit() < 0) {
+      long debit = line.debit() == null ? 0 : requestMinor(line.debit(), label + " line " + rowNumber + " debit");
+      long credit = line.credit() == null ? 0 : requestMinor(line.credit(), label + " line " + rowNumber + " credit");
+
+      if (debit < 0 || credit < 0) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " cannot have negative debit or credit.");
       }
 
-      if (line.debit() == 0 && line.credit() == 0) {
+      if (debit == 0 && credit == 0) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " needs either debit or credit.");
       }
 
-      if (line.debit() > 0 && line.credit() > 0) {
+      if (debit > 0 && credit > 0) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " cannot have both debit and credit.");
       }
+      amounts.add(new long[] {debit, credit});
+    }
+    return amounts;
+  }
+
+  /** A request amount in kronor converted to ore; more than two decimals is a 400. */
+  private static long requestMinor(BigDecimal kronor, String field) {
+    if (kronor == null) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " is required.");
+    }
+    try {
+      return OreMath.toMinor(kronor);
+    } catch (IllegalArgumentException | ArithmeticException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " can have at most two decimals (ore).", exception);
     }
   }
+
 
   private void addJournalLineStructureIssues(List<JournalEntry> entries, List<VoucherControlIssue> issues) {
     for (JournalEntry entry : entries) {
