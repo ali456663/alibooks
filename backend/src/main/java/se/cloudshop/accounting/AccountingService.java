@@ -725,7 +725,8 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Description is required.");
     }
 
-    if (request.amount() <= 0) {
+    long amountMinor = request.resolvedAmountMinor();
+    if (amountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Amount must be greater than zero.");
     }
 
@@ -747,21 +748,21 @@ public class AccountingService {
     String voucherNumber = voucherNumberService.nextVoucherNumber("M");
     Account debitAccount = account(request.debitAccountNumber());
     Account creditAccount = account(request.creditAccountNumber());
-    JournalEntry debitEntry = journalEntryRepository.save(new JournalEntry(
+    JournalEntry debitEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         debitAccount,
         voucherNumber,
-        request.amount(),
-        0,
+        amountMinor,
+        0L,
         request.description(),
         voucherDate
     ));
-    JournalEntry creditEntry = journalEntryRepository.save(new JournalEntry(
+    JournalEntry creditEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         creditAccount,
         voucherNumber,
-        0,
-        request.amount(),
+        0L,
+        amountMinor,
         request.description(),
         voucherDate
     ));
@@ -806,21 +807,22 @@ public class AccountingService {
         ? "Owner equity transaction"
         : transaction.getDescription().trim();
 
-    JournalEntry debitEntry = journalEntryRepository.save(new JournalEntry(
+    long amountMinor = Math.multiplyExact((long) transaction.getAmount(), 100L);
+    JournalEntry debitEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         account(transaction.getDebitAccount()),
         voucherNumber,
-        transaction.getAmount(),
-        0,
+        amountMinor,
+        0L,
         description,
         transaction.getDate()
     ));
-    JournalEntry creditEntry = journalEntryRepository.save(new JournalEntry(
+    JournalEntry creditEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         account(transaction.getCreditAccount()),
         voucherNumber,
-        0,
-        transaction.getAmount(),
+        0L,
+        amountMinor,
         description,
         transaction.getDate()
     ));
@@ -846,17 +848,25 @@ public class AccountingService {
 
     validateJournalLines(request.lines(), "Journal");
 
-    long totalDebit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::debit).sum();
-    long totalCredit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::credit).sum();
+    long totalDebitMinor = 0L;
+    long totalCreditMinor = 0L;
+    try {
+      for (CreateManualJournalEntryLineRequest line : request.lines()) {
+        totalDebitMinor = Math.addExact(totalDebitMinor, line.resolvedDebitMinor());
+        totalCreditMinor = Math.addExact(totalCreditMinor, line.resolvedCreditMinor());
+      }
+    } catch (ArithmeticException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Voucher total exceeds the supported limit.", exception);
+    }
 
-    if (totalDebit <= 0 || totalCredit <= 0) {
+    if (totalDebitMinor <= 0L || totalCreditMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debit and credit must be greater than zero.");
     }
 
-    if (totalDebit != totalCredit) {
+    if (totalDebitMinor != totalCreditMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Voucher must balance debit and credit.");
     }
-    if (totalDebit > Integer.MAX_VALUE) {
+    if (totalDebitMinor > Math.multiplyExact((long) Integer.MAX_VALUE, 100L)) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Voucher total exceeds the supported limit.");
     }
 
@@ -865,17 +875,15 @@ public class AccountingService {
 
     String voucherNumber = voucherNumberService.nextVoucherNumber("M");
     return request.lines().stream()
-        .map(line -> {
-          return journalEntryRepository.save(new JournalEntry(
-              null,
-              account(line.accountNumber()),
-              voucherNumber,
-              line.debit(),
-              line.credit(),
-              request.description(),
-              voucherDate
-          ));
-        })
+        .map(line -> journalEntryRepository.save(JournalEntry.ofMinor(
+            null,
+            account(line.accountNumber()),
+            voucherNumber,
+            line.resolvedDebitMinor(),
+            line.resolvedCreditMinor(),
+            request.description(),
+            voucherDate
+        )))
         .toList();
   }
 
@@ -898,17 +906,25 @@ public class AccountingService {
 
     validateJournalLines(request.lines(), "Opening balance");
 
-    long totalDebit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::debit).sum();
-    long totalCredit = request.lines().stream().mapToLong(CreateManualJournalEntryLineRequest::credit).sum();
+    long totalDebitMinor = 0L;
+    long totalCreditMinor = 0L;
+    try {
+      for (CreateManualJournalEntryLineRequest line : request.lines()) {
+        totalDebitMinor = Math.addExact(totalDebitMinor, line.resolvedDebitMinor());
+        totalCreditMinor = Math.addExact(totalCreditMinor, line.resolvedCreditMinor());
+      }
+    } catch (ArithmeticException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance total exceeds the supported limit.", exception);
+    }
 
-    if (totalDebit <= 0 || totalCredit <= 0) {
+    if (totalDebitMinor <= 0L || totalCreditMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance needs both debit and credit.");
     }
 
-    if (totalDebit != totalCredit) {
+    if (totalDebitMinor != totalCreditMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance must balance debit and credit.");
     }
-    if (totalDebit > Integer.MAX_VALUE) {
+    if (totalDebitMinor > Math.multiplyExact((long) Integer.MAX_VALUE, 100L)) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opening balance total exceeds the supported limit.");
     }
 
@@ -917,17 +933,15 @@ public class AccountingService {
     String voucherNumber = voucherNumberService.nextVoucherNumber("IB");
 
     return request.lines().stream()
-        .map(line -> {
-          return journalEntryRepository.save(new JournalEntry(
-              null,
-              account(line.accountNumber()),
-              voucherNumber,
-              line.debit(),
-              line.credit(),
-              description,
-              voucherDate
-          ));
-        })
+        .map(line -> journalEntryRepository.save(JournalEntry.ofMinor(
+            null,
+            account(line.accountNumber()),
+            voucherNumber,
+            line.resolvedDebitMinor(),
+            line.resolvedCreditMinor(),
+            description,
+            voucherDate
+        )))
         .toList();
   }
 
@@ -3877,15 +3891,17 @@ public class AccountingService {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " needs an account.");
       }
 
-      if (line.debit() < 0 || line.credit() < 0) {
+      long debitMinor = line.resolvedDebitMinor();
+      long creditMinor = line.resolvedCreditMinor();
+      if (debitMinor < 0L || creditMinor < 0L) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " cannot have negative debit or credit.");
       }
 
-      if (line.debit() == 0 && line.credit() == 0) {
+      if (debitMinor == 0L && creditMinor == 0L) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " needs either debit or credit.");
       }
 
-      if (line.debit() > 0 && line.credit() > 0) {
+      if (debitMinor > 0L && creditMinor > 0L) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " cannot have both debit and credit.");
       }
     }

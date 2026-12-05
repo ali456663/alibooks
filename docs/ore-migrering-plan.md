@@ -99,3 +99,15 @@ stoppa de rapporter som annu raknar i hela kronor.
 - Nya enhetstester i `AccountingServiceTest` verifierar exakt oreshantering for
   Stripe (`1001 SEK` -> `800,80` + `200,20`), rattelseverifikat, arsbokslut och
   momsavrakning med `3740`.
+
+## Steg 4a: manuella verifikat, IB och decimalinmatning i bokforing
+
+- `CreateManualJournalEntryRequest` (`amountMinor`) och
+  `CreateManualJournalEntryLineRequest` (`debitMinor`, `creditMinor`) tar nu
+  emot exakta oren (med full bakatkompatibilitet for helkronor) i manuella
+  verifikat, flerradiga verifikat och ingaende balans (`IB`), samt agartransaktioner.
+- `frontend/src/lib/minor-money.js` exponerar `parseSekInputToMinor` (exakt
+  strang-till-BigInt-parsning utan flyttal) och bokforingsformularen for manuella
+  verifikat och IB skickar exakta oren till backend.
+- Kvar i Steg 4b: affarsdokumentstabeller och API-inmatning for fakturor,
+  kostnader, leverantorsfakturor, betalningar och bankimport, samt därefter Steg 5.

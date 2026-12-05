@@ -6,3 +6,12 @@ export function formatMinorAmount(amount, language = "sv") {
   const fraction = String(absolute % 100n).padStart(2, "0");
   return `${minor < 0n ? "-" : ""}${whole}${language === "sv" ? "," : "."}${fraction} SEK`;
 }
+
+export function parseSekInputToMinor(raw) {
+  const normalized = String(raw ?? "").trim().replace(/\s+/g, "").replace(",", ".");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return null;
+  const [whole, frac = ""] = normalized.split(".");
+  const minor = BigInt(whole) * 100n + BigInt(frac.padEnd(2, "0"));
+  if (minor > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(minor);
+}

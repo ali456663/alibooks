@@ -4,7 +4,7 @@ import AiLoader from "./components/ui/AiLoader.jsx";
 import AnimatedGlowingSearchBar from "./components/ui/AnimatedGlowingSearchBar.jsx";
 import HeroErrorBoundary from "./components/ui/hero-error-boundary.jsx";
 import { readReportResponse } from "./lib/report-response.js";
-import { formatMinorAmount } from "./lib/minor-money.js";
+import { formatMinorAmount, parseSekInputToMinor } from "./lib/minor-money.js";
 import SubledgerControl from "./components/ui/SubledgerControl.jsx";
 import BankJournalLink from "./components/ui/BankJournalLink.jsx";
 import { parseWholeSekInput, verifiedSieLines } from "./lib/import-money.js";
@@ -6045,6 +6045,14 @@ function App() {
       return;
     }
 
+    const amountMinor = parseSekInputToMinor(manualAmount);
+    if (amountMinor == null || amountMinor <= 0) {
+      setError(language === "sv"
+        ? "Ange ett giltigt belopp med hogst tva decimaler."
+        : "Enter a valid amount with at most two decimals.");
+      return;
+    }
+
     const form = event.currentTarget;
     const formData = new FormData();
     formData.append("request", JSON.stringify({
@@ -6052,7 +6060,8 @@ function App() {
       description: manualDescription,
       debitAccountNumber: manualDebitAccount,
       creditAccountNumber: manualCreditAccount,
-      amount: Number(manualAmount)
+      amount: Math.trunc(amountMinor / 100),
+      amountMinor
     }));
     formData.append("file", manualEvidenceFile);
 
@@ -6176,14 +6185,28 @@ function App() {
       return;
     }
 
+    const parsedLines = openingBalanceFilledLines.map((line) => {
+      const debitMinor = String(line.debit ?? "").trim() === "" ? 0 : parseSekInputToMinor(line.debit);
+      const creditMinor = String(line.credit ?? "").trim() === "" ? 0 : parseSekInputToMinor(line.credit);
+      return { accountNumber: line.accountNumber, debitMinor, creditMinor };
+    });
+    if (parsedLines.some((line) => line.debitMinor == null || line.creditMinor == null)) {
+      setError(language === "sv"
+        ? "Alla belopp i ingaende balans maste vara giltiga tal med hogst tva decimaler."
+        : "All opening balance amounts must be valid numbers with at most two decimals.");
+      return;
+    }
+
     const formData = new FormData();
     formData.append("request", JSON.stringify({
       voucherDate: openingBalanceDate,
       description: openingBalanceDescription || "Ingaende balans",
-      lines: openingBalanceFilledLines.map((line) => ({
+      lines: parsedLines.map((line) => ({
         accountNumber: line.accountNumber,
-        debit: Number(line.debit || 0),
-        credit: Number(line.credit || 0)
+        debit: Math.trunc(line.debitMinor / 100),
+        credit: Math.trunc(line.creditMinor / 100),
+        debitMinor: line.debitMinor,
+        creditMinor: line.creditMinor
       }))
     }));
     formData.append("file", openingBalanceEvidenceFile);
@@ -38947,9 +38970,11 @@ function App() {
               {t.amount}
               <input
                 type="number"
+                step="0.01"
+                min="0.01"
                 value={manualAmount}
                 onChange={(event) => setManualAmount(event.target.value)}
-                placeholder="1000"
+                placeholder="1000.50"
               />
             </label>
 

@@ -7,6 +7,23 @@ public record CreateManualJournalEntryRequest(
     String description,
     String debitAccountNumber,
     String creditAccountNumber,
-    int amount
+    int amount,
+    Long amountMinor
 ) {
+  public CreateManualJournalEntryRequest(
+      LocalDate voucherDate,
+      String description,
+      String debitAccountNumber,
+      String creditAccountNumber,
+      int amount
+  ) {
+    this(voucherDate, description, debitAccountNumber, creditAccountNumber, amount, null);
+  }
+
+  public long resolvedAmountMinor() {
+    if (amountMinor != null) {
+      return amountMinor;
+    }
+    return Math.multiplyExact((long) amount, 100L);
+  }
 }

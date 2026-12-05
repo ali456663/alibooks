@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readReportResponse } from "../frontend/src/lib/report-response.js";
 import { readSubledgerResponse } from "../frontend/src/lib/subledger-response.js";
-import { formatMinorAmount } from "../frontend/src/lib/minor-money.js";
+import { formatMinorAmount, parseSekInputToMinor } from "../frontend/src/lib/minor-money.js";
 
 const row = { accountNumber: "5420", accountName: "Cost", amount: 300 };
 const profit = { totalRevenue: 0, totalExpenses: 300, result: -300, revenue: [], expenses: [row] };
@@ -431,3 +431,15 @@ generalLedgerCorruptions.forEach((corrupt, index) => test(`minor general ledger 
   corrupt(report);
   await assert.rejects(readReportResponse(reply(report), "generalLedgerMinor", fallback), { message: fallback });
 }));
+
+test("parseSekInputToMinor converts decimal SEK strings to exact integer ore without floats", () => {
+  assert.equal(parseSekInputToMinor("1250.50"), 125050);
+  assert.equal(parseSekInputToMinor("1250,50"), 125050);
+  assert.equal(parseSekInputToMinor("1 250,5"), 125050);
+  assert.equal(parseSekInputToMinor("0.01"), 1);
+  assert.equal(parseSekInputToMinor("1000"), 100000);
+  assert.equal(parseSekInputToMinor("12.345"), null);
+  assert.equal(parseSekInputToMinor("-5"), null);
+  assert.equal(parseSekInputToMinor(""), null);
+  assert.equal(parseSekInputToMinor("abc"), null);
+});

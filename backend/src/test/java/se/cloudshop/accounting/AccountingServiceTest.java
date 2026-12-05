@@ -3274,6 +3274,57 @@ class AccountingServiceTest {
         );
   }
 
+  @Test
+  void manualVoucherMultiLineAndOpeningBalanceAcceptExactMinorUnitsAndRejectOneOreImbalance() {
+    LocalDate date = LocalDate.of(2026, 6, 8);
+    mockAccount("1930", "Foretagskonto");
+    mockAccount("2010", "Eget kapital");
+    mockAccount("3041", "Forsaljning 25%");
+    mockAccount("2611", "Utgaende moms 25%");
+    when(voucherNumberService.nextVoucherNumber("M")).thenReturn("M-ORE-1", "M-ORE-2");
+    when(voucherNumberService.nextVoucherNumber("IB")).thenReturn("IB-ORE-1");
+
+    List<JournalEntry> manual = accountingService.createManualEntry(
+        new CreateManualJournalEntryRequest(date, "Manuellt verifikat med oren", "1930", "2010", 0, 125050L));
+    assertThat(manual).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("1930", 125050L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2010", 0L, 125050L)
+        );
+
+    List<JournalEntry> multi = accountingService.createManualMultiLineEntry(
+        new CreateManualMultiLineJournalEntryRequest(date, "Flerradigt med oren", List.of(
+            new CreateManualJournalEntryLineRequest("1930", 0, 0, 125050L, 0L),
+            new CreateManualJournalEntryLineRequest("3041", 0, 0, 0L, 100040L),
+            new CreateManualJournalEntryLineRequest("2611", 0, 0, 0L, 25010L)
+        )));
+    assertThat(multi).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("1930", 125050L, 0L),
+            org.assertj.core.groups.Tuple.tuple("3041", 0L, 100040L),
+            org.assertj.core.groups.Tuple.tuple("2611", 0L, 25010L)
+        );
+
+    List<JournalEntry> ib = accountingService.createOpeningBalanceEntry(
+        new CreateOpeningBalanceRequest(date, "IB med oren", List.of(
+            new CreateManualJournalEntryLineRequest("1930", 0, 0, 50025L, 0L),
+            new CreateManualJournalEntryLineRequest("2010", 0, 0, 0L, 50025L)
+        )));
+    assertThat(ib).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("1930", 50025L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2010", 0L, 50025L)
+        );
+
+    assertThatThrownBy(() -> accountingService.createManualMultiLineEntry(
+        new CreateManualMultiLineJournalEntryRequest(date, "Obalanserat 1 ore", List.of(
+            new CreateManualJournalEntryLineRequest("1930", 0, 0, 125050L, 0L),
+            new CreateManualJournalEntryLineRequest("2010", 0, 0, 0L, 125049L)
+        ))))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("balance debit and credit");
+  }
+
   private JournalEntry journalEntryWithMinor(
       Long id, String accountNumber, String accountName, String voucherNumber,
       long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
