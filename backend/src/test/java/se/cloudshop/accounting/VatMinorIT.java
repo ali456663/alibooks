@@ -73,11 +73,12 @@ class VatMinorIT {
     row("K-1", "5410", TO, 10_005, 0, "Cost");
     row("K-1", "2641", TO, 2_001, 0, "Cost");
     row("K-1", "1930", TO, 0, 12_006, "Cost");
-    row("MOMS-1", "2611", TO, 25_013, 0, "VAT settlement");
-    row("MOMS-1", "2621", TO, 6_000, 0, "VAT settlement");
-    row("MOMS-1", "2631", TO, 600, 0, "VAT settlement");
-    row("MOMS-1", "2641", TO, 0, 2_001, "VAT settlement");
-    row("MOMS-1", "2650", TO, 0, 29_612, "VAT settlement");
+    String settlement = "VAT settlement " + FROM + " - " + TO;
+    row("MOMS-1", "2611", TO, 25_013, 0, settlement);
+    row("MOMS-1", "2621", TO, 6_000, 0, settlement);
+    row("MOMS-1", "2631", TO, 600, 0, settlement);
+    row("MOMS-1", "2641", TO, 0, 2_001, settlement);
+    row("MOMS-1", "2650", TO, 0, 29_612, settlement);
 
     VatMinorReport report = service.create(FROM, TO);
 
@@ -124,6 +125,30 @@ class VatMinorIT {
 
     assertThat(report.outputVat25Minor()).isEqualTo(25_050);
     assertThat(report.settled()).isFalse();
+  }
+
+  @Test
+  void settlementForAnotherPeriodWithinSelectedDatesDoesNotSettleThisPeriod() {
+    row("F-1", "1930", FROM, 125_000, 0, "Sale");
+    row("F-1", "3041", FROM, 0, 100_000, "Sale");
+    row("F-1", "2611", FROM, 0, 25_000, "Sale");
+    String otherPeriod = "VAT settlement " + FROM.minusMonths(1) + " - " + FROM.minusDays(1);
+    row("MOMS-OLD", "2611", TO, 25_000, 0, otherPeriod);
+    row("MOMS-OLD", "2650", TO, 0, 25_000, otherPeriod);
+
+    VatMinorReport report = service.create(FROM, TO);
+
+    assertThat(report.outputVatMinor()).isEqualTo(25_000);
+    assertThat(report.settled()).isFalse();
+  }
+
+  @Test
+  void zeroValueVoucherCannotClaimVatSettlement() {
+    String settlement = "VAT settlement " + FROM + " - " + TO;
+    row("MOMS-ZERO", "2611", TO, 0, 0, settlement);
+    row("MOMS-ZERO", "2650", TO, 0, 0, settlement);
+
+    assertThat(service.create(FROM, TO).settled()).isFalse();
   }
 
   @Test

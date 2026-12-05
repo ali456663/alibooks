@@ -193,6 +193,46 @@ function minorBalance() {
   };
 }
 
+function minorVat() {
+  return {
+    periodFrom: "2026-01-01", periodTo: "2026-03-31", currencyCode: "SEK", minorUnitExponent: 2,
+    salesBase25Minor: 125050, outputVat25Minor: 31263,
+    salesBase12Minor: 0, outputVat12Minor: 0,
+    salesBase6Minor: 0, outputVat6Minor: 0,
+    outputVatMinor: 31263, inputVatMinor: 1234, vatToPayMinor: 30029, settled: false
+  };
+}
+
+test("minor VAT retains exact ore and supports older read-only comparisons", async () => {
+  const report = await readReportResponse(reply(minorVat()), "vatMinor", fallback);
+  assert.equal(report.vatToPayMinor, 30029);
+  assert.equal(report.vatToPay, 300.29);
+  assert.equal(report.salesBase25Minor, 125050);
+  assert.equal(formatMinorAmount(report.outputVatMinor, "sv"), "312,63 SEK");
+});
+
+const vatCorruptions = [
+  r => { r.currencyCode = "EUR"; },
+  r => { r.minorUnitExponent = 0; },
+  r => { r.settled = "false"; },
+  r => { r.outputVat25Minor = "31263"; },
+  r => { r.outputVat25Minor = 312.63; },
+  r => { r.outputVat25Minor = Number.MAX_SAFE_INTEGER + 1; },
+  r => { r.outputVatMinor++; },
+  r => { r.vatToPayMinor++; },
+  r => { delete r.inputVatMinor; }
+];
+vatCorruptions.forEach((corrupt, index) => test(`minor VAT rejects contradictory payload ${index}`, async () => {
+  const report = minorVat();
+  corrupt(report);
+  await assert.rejects(readReportResponse(reply(report), "vatMinor", fallback), { message: fallback });
+}));
+
+test("minor VAT propagates a ledger integrity failure", async () => {
+  await assert.rejects(readReportResponse(reply({ message: "Ledger integrity failed" }, false), "vatMinor", fallback),
+    { message: "Ledger integrity failed" });
+});
+
 test("minor profit keeps exact ore and adds kronor fields for older views", async () => {
   const report = await readReportResponse(reply(minorProfit()), "profitMinor", fallback);
   assert.equal(report.resultMinor, 95049);
@@ -239,4 +279,155 @@ balanceCorruptions.forEach((corrupt, index) => test(`minor balance rejects contr
   const report = minorBalance();
   corrupt(report);
   await assert.rejects(readReportResponse(reply(report), "balanceMinor", fallback), { message: fallback });
+}));
+
+function minorJournal() {
+  return {
+    periodFrom: "2026-01-01",
+    periodTo: "2026-12-31",
+    currencyCode: "SEK",
+    minorUnitExponent: 2,
+    entries: [
+      {
+        journalEntryId: "101",
+        voucherDate: "2026-06-08",
+        voucherNumber: "F-1",
+        createdAt: "2026-06-08T08:00:00Z",
+        accountNumber: "1510",
+        accountName: "Kundfordringar",
+        description: "Faktura 1",
+        correctionOfVoucherNumber: null,
+        voucherEvidenceId: null,
+        debitMinor: 125050,
+        creditMinor: 0
+      },
+      {
+        journalEntryId: "102",
+        voucherDate: "2026-06-08",
+        voucherNumber: "F-1",
+        createdAt: "2026-06-08T08:00:00Z",
+        accountNumber: "3041",
+        accountName: "Forsaljning 25%",
+        description: "Faktura 1",
+        correctionOfVoucherNumber: null,
+        voucherEvidenceId: null,
+        debitMinor: 0,
+        creditMinor: 100040
+      },
+      {
+        journalEntryId: "103",
+        voucherDate: "2026-06-08",
+        voucherNumber: "F-1",
+        createdAt: "2026-06-08T08:00:00Z",
+        accountNumber: "2611",
+        accountName: "Utgaende moms 25%",
+        description: "Faktura 1",
+        correctionOfVoucherNumber: null,
+        voucherEvidenceId: null,
+        debitMinor: 0,
+        creditMinor: 25010
+      }
+    ],
+    debitTotalMinor: 125050,
+    creditTotalMinor: 125050,
+    differenceMinor: 0,
+    voucherDifferences: []
+  };
+}
+
+function minorGeneralLedger() {
+  return {
+    periodFrom: "2026-01-01",
+    periodTo: "2026-12-31",
+    currencyCode: "SEK",
+    minorUnitExponent: 2,
+    selectedAccountNumber: "1930",
+    accounts: [
+      {
+        accountNumber: "1930",
+        accountName: "Foretagskonto",
+        openingBalanceMinor: 50000,
+        periodDebitMinor: 125050,
+        periodCreditMinor: 25025,
+        closingBalanceMinor: 150025,
+        entries: [
+          {
+            journalEntryId: "201",
+            voucherDate: "2026-06-08",
+            voucherNumber: "B-1",
+            createdAt: "2026-06-08T09:00:00Z",
+            correctionOfVoucherNumber: null,
+            description: "Inbetalning",
+            debitMinor: 125050,
+            creditMinor: 0,
+            runningBalanceMinor: 175050
+          },
+          {
+            journalEntryId: "202",
+            voucherDate: "2026-06-09",
+            voucherNumber: "K-1",
+            createdAt: "2026-06-09T09:00:00Z",
+            correctionOfVoucherNumber: null,
+            description: "Kvitto",
+            debitMinor: 0,
+            creditMinor: 25025,
+            runningBalanceMinor: 150025
+          }
+        ]
+      }
+    ],
+    accountCount: 1,
+    entryCount: 2,
+    periodDebitTotalMinor: 125050,
+    periodCreditTotalMinor: 25025
+  };
+}
+
+test("minor journal preserves exact ore and balanced totals", async () => {
+  const report = await readReportResponse(reply(minorJournal()), "journalMinor", fallback);
+  assert.equal(report.debitTotalMinor, 125050);
+  assert.equal(report.creditTotalMinor, 125050);
+  assert.equal(report.differenceMinor, 0);
+  assert.equal(report.entries.length, 3);
+  assert.equal(formatMinorAmount(report.entries[1].creditMinor, "sv").replace(/\s/g, " "), "1 000,40 SEK");
+});
+
+const journalCorruptions = [
+  r => { r.currencyCode = "USD"; },
+  r => { r.minorUnitExponent = 0; },
+  r => { r.entries[0].debitMinor = 1250.5; },
+  r => { r.entries[0].creditMinor = 1; },
+  r => { r.entries[0].debitMinor = -1; },
+  r => { r.debitTotalMinor += 1; },
+  r => { r.differenceMinor = 1; },
+  r => { r.voucherDifferences = [{ voucherNumber: "", differenceMinor: 1 }]; }
+];
+journalCorruptions.forEach((corrupt, index) => test(`minor journal rejects contradictory payload ${index}`, async () => {
+  const report = minorJournal();
+  corrupt(report);
+  await assert.rejects(readReportResponse(reply(report), "journalMinor", fallback), { message: fallback });
+}));
+
+test("minor general ledger validates opening, running and closing balances in exact ore", async () => {
+  const report = await readReportResponse(reply(minorGeneralLedger()), "generalLedgerMinor", fallback);
+  assert.equal(report.accounts[0].openingBalanceMinor, 50000);
+  assert.equal(report.accounts[0].closingBalanceMinor, 150025);
+  assert.equal(report.accounts[0].entries[0].runningBalanceMinor, 175050);
+  assert.equal(formatMinorAmount(report.accounts[0].closingBalanceMinor, "sv").replace(/\s/g, " "), "1 500,25 SEK");
+});
+
+const generalLedgerCorruptions = [
+  r => { r.currencyCode = "EUR"; },
+  r => { r.accountCount = 2; },
+  r => { r.entryCount = 1; },
+  r => { r.accounts[0].entries[0].runningBalanceMinor += 1; },
+  r => { r.accounts[0].closingBalanceMinor += 1; },
+  r => { r.accounts[0].periodDebitMinor += 1; },
+  r => { r.periodCreditTotalMinor += 1; },
+  r => { r.accounts[0].entries[0].creditMinor = 1; }
+];
+generalLedgerCorruptions.forEach((corrupt, index) => test(`minor general ledger rejects contradictory payload ${index}`, async () => {
+  const report = minorGeneralLedger();
+  corrupt(report);
+  await assert.rejects(readReportResponse(reply(report), "generalLedgerMinor", fallback), { message: fallback });
 }));

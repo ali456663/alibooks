@@ -485,14 +485,17 @@ class AccountingServiceTest {
   }
 
   @Test
-  void vatControlStopsWhenJournalMinorShadowContainsOre() {
+  void vatControlHandlesJournalMinorShadowWithOre() {
     JournalEntry outputVat = reportEntry("2611", 0, 250);
     org.springframework.test.util.ReflectionTestUtils.setField(outputVat, "creditMinor", 25050L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(outputVat));
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(() -> accountingService.createVatControlReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    VatControlReport report = accountingService.createVatControlReport(null, null);
+
+    assertThat(report.warningIssueCount()).isEqualTo(1);
+    assertThat(report.issues()).singleElement()
+        .extracting(VatControlIssue::issueType)
+        .isEqualTo("output_vat_without_sales");
   }
 
   @Test
@@ -807,6 +810,45 @@ class AccountingServiceTest {
   }
 
   @Test
+  void anotherPeriodsSettlementDoesNotMarkSelectedVatPeriodAsSettled() {
+    LocalDate from = LocalDate.of(2026, 7, 1);
+    LocalDate to = LocalDate.of(2026, 7, 31);
+    Account outputVat = new Account("2611", "Utgaende moms");
+    Account vatPayable = new Account("2650", "Redovisningskonto for moms");
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        new JournalEntry(null, outputVat, "F-1", 0, 250, "Invoice", from),
+        new JournalEntry(null, outputVat, "MOMS-OLD", 250, 0,
+            "VAT settlement 2026-06-01 - 2026-06-30", to),
+        new JournalEntry(null, vatPayable, "MOMS-OLD", 0, 250,
+            "VAT settlement 2026-06-01 - 2026-06-30", to)
+    ));
+
+    VatReport report = accountingService.createVatReport(from, to);
+
+    assertThat(report.outputVat()).isEqualTo(250);
+    assertThat(report.settled()).isFalse();
+  }
+
+  @Test
+  void incompleteOrZeroValueSettlementCannotAuthorizeVatPayment() {
+    LocalDate from = LocalDate.of(2026, 7, 1);
+    LocalDate to = LocalDate.of(2026, 7, 31);
+    String description = "VAT settlement " + from + " - " + to;
+    Account outputVat = new Account("2611", "Utgaende moms");
+    Account vatPayable = new Account("2650", "Redovisningskonto for moms");
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        new JournalEntry(null, outputVat, "MOMS-ONE", 250, 0, description, to)
+    ));
+    assertThat(accountingService.hasVatSettlementForPeriod(from, to)).isFalse();
+
+    when(journalEntryRepository.findAll()).thenReturn(List.of(
+        new JournalEntry(null, outputVat, "MOMS-ZERO", 0, 0, description, to),
+        new JournalEntry(null, vatPayable, "MOMS-ZERO", 0, 0, description, to)
+    ));
+    assertThat(accountingService.hasVatSettlementForPeriod(from, to)).isFalse();
+  }
+
+  @Test
   void createsJournalIntegrityReportForSelectedPeriod() {
     Account bank = new Account("1930", "Foretagskonto");
     Account sales = new Account("3041", "Forsaljning");
@@ -927,14 +969,19 @@ class AccountingServiceTest {
   }
 
   @Test
-  void accountSignControlStopsWhenMinorShadowContainsOre() {
+  void accountSignControlHandlesMinorShadowWithOre() {
     JournalEntry bank = reportEntry("1930", 500, 0);
     ReflectionTestUtils.setField(bank, "debitMinor", 50_050L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(bank));
 
-    assertThatThrownBy(() -> accountingService.createAccountSignControlReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    AccountSignControlReport report = accountingService.createAccountSignControlReport(null, null);
+
+    assertThat(report.criticalIssueCount()).isZero();
+    assertThat(report.lines()).anySatisfy(line -> {
+      assertThat(line.accountNumber()).isEqualTo("1930");
+      assertThat(line.balanceMinor()).isEqualTo(50_050L);
+      assertThat(line.status()).isEqualTo("ok");
+    });
   }
 
   @Test
@@ -1166,8 +1213,11 @@ class AccountingServiceTest {
   void createsVatPaymentVoucherForPaidVatFiling() {
     when(voucherNumberService.nextVoucherNumber("MOMS")).thenReturn("MOMS-PAY-1");
     Account settlement = new Account("2650", "Redovisningskonto for moms");
+    String settlementDescription = "VAT settlement 2026-07-01 - 2026-07-31";
     when(journalEntryRepository.findAll()).thenReturn(List.of(
-        new JournalEntry(null, settlement, "MOMS-1", 0, 150, "VAT settlement 2026-07-01 - 2026-07-31", LocalDate.of(2026, 7, 31))
+        new JournalEntry(null, new Account("2611", "Utgaende moms"), "MOMS-1", 250, 0, settlementDescription, LocalDate.of(2026, 7, 31)),
+        new JournalEntry(null, new Account("2641", "Ingaende moms"), "MOMS-1", 0, 100, settlementDescription, LocalDate.of(2026, 7, 31)),
+        new JournalEntry(null, settlement, "MOMS-1", 0, 150, settlementDescription, LocalDate.of(2026, 7, 31))
     ));
     VatFiling filing = new VatFiling(
         new VatReport(LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31), 250, 100, 150, true),
@@ -1217,8 +1267,11 @@ class AccountingServiceTest {
     when(settingsService.getSettings()).thenReturn(settings);
     when(voucherNumberService.nextVoucherNumber("MOMS")).thenReturn("MOMS-PAY-AB-1");
     Account settlement = new Account("2650", "Redovisningskonto for moms");
+    String settlementDescription = "VAT settlement 2026-07-01 - 2026-07-31";
     when(journalEntryRepository.findAll()).thenReturn(List.of(
-        new JournalEntry(null, settlement, "MOMS-1", 0, 150, "VAT settlement 2026-07-01 - 2026-07-31", LocalDate.of(2026, 7, 31))
+        new JournalEntry(null, new Account("2611", "Utgaende moms"), "MOMS-1", 250, 0, settlementDescription, LocalDate.of(2026, 7, 31)),
+        new JournalEntry(null, new Account("2641", "Ingaende moms"), "MOMS-1", 0, 100, settlementDescription, LocalDate.of(2026, 7, 31)),
+        new JournalEntry(null, settlement, "MOMS-1", 0, 150, settlementDescription, LocalDate.of(2026, 7, 31))
     ));
     VatFiling filing = new VatFiling(
         new VatReport(LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31), 250, 100, 150, true),
@@ -1613,20 +1666,21 @@ class AccountingServiceTest {
   }
 
   @Test
-  void integrityAndSieExportsStopWhenMinorShadowContainsOre() {
+  void integrityAndSieExportsHandleMinorShadowWithOre() {
     Account bank = new Account("1930", "Foretagskonto");
-    JournalEntry entry = new JournalEntry(null, bank, "B-ORE", 125, 0, "Payment", LocalDate.of(2026, 7, 10));
+    JournalEntry entry = new JournalEntry(null, bank, "B-1", 125, 0, "Payment", LocalDate.of(2026, 7, 10));
     ReflectionTestUtils.setField(entry, "debitMinor", 12_550L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(entry));
 
-    assertThatThrownBy(() -> accountingService.createJournalIntegrityReport(
-        LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31)))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    JournalIntegrityReport integrity = accountingService.createJournalIntegrityReport(
+        LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31));
+    assertThat(integrity.totalDebitMinor()).isEqualTo(12_550L);
+    assertThat(integrity.differenceMinor()).isEqualTo(12_550L);
+
     assertThatThrownBy(() -> accountingService.createSieExport(
         LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31)))
         .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(400));
   }
 
   @Test
@@ -2164,14 +2218,19 @@ class AccountingServiceTest {
   }
 
   @Test
-  void voucherControlStopsWhenMinorShadowContainsOre() {
+  void voucherControlHandlesMinorShadowWithOre() {
     JournalEntry bank = reportEntry("1930", 1000, 0);
     ReflectionTestUtils.setField(bank, "debitMinor", 100050L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(bank));
 
-    assertThatThrownBy(() -> accountingService.createVoucherControlReport(null, null))
-        .isInstanceOfSatisfying(ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    VoucherControlReport report = accountingService.createVoucherControlReport(null, null);
+
+    assertThat(report.unbalancedVoucherCount()).isEqualTo(1);
+    assertThat(report.issues()).anySatisfy(issue -> {
+      assertThat(issue.issueType()).isEqualTo("unbalanced_voucher");
+      assertThat(issue.debitMinor()).isEqualTo(100050L);
+      assertThat(issue.creditMinor()).isZero();
+    });
   }
 
   @Test
@@ -2985,6 +3044,148 @@ class AccountingServiceTest {
       assertThat(entry.getVoucherNumber()).isEqualTo("LB-2");
       assertThat(entry.getVoucherDate()).isEqualTo(LocalDate.of(2026, 8, 1));
     });
+  }
+
+  @Test
+  void fractionalOreVoucherProducesExactSieExportReceiptIntegrityAndAnnualPreview() {
+    LocalDate date = LocalDate.of(2026, 6, 8);
+    List<JournalEntry> entries = List.of(
+        journalEntryWithMinor(1L, "1510", "Kundfordringar", "F-1", 125050L, 0L, "Faktura 1", date),
+        journalEntryWithMinor(2L, "3041", "Forsaljning 25%", "F-1", 0L, 100040L, "Faktura 1", date),
+        journalEntryWithMinor(3L, "2611", "Utgaende moms 25%", "F-1", 0L, 25010L, "Faktura 1", date)
+    );
+    when(journalEntryRepository.findAll()).thenReturn(entries);
+    when(accountRepository.findAll()).thenReturn(List.of(
+        new Account("1510", "Kundfordringar"),
+        new Account("3041", "Forsaljning 25%"),
+        new Account("2611", "Utgaende moms 25%")
+    ));
+    when(settingsService.getSettings()).thenReturn(AppSettings.defaults());
+    when(accountRepository.findByNumber("2019")).thenReturn(Optional.of(new Account("2019", "Arets resultat")));
+
+    VoucherControlReport voucherControl = accountingService.createVoucherControlReport(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(voucherControl.balancedVoucherCount()).isEqualTo(1);
+    assertThat(voucherControl.unbalancedVoucherCount()).isZero();
+    assertThat(voucherControl.criticalIssueCount()).isZero();
+
+    JournalIntegrityReport integrity = accountingService.createJournalIntegrityReport(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(integrity.totalDebitMinor()).isEqualTo(125050L);
+    assertThat(integrity.totalCreditMinor()).isEqualTo(125050L);
+    assertThat(integrity.differenceMinor()).isZero();
+    assertThat(integrity.lines()).extracting(JournalIntegrityLine::debitMinor, JournalIntegrityLine::creditMinor)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(125050L, 0L),
+            org.assertj.core.groups.Tuple.tuple(0L, 25010L),
+            org.assertj.core.groups.Tuple.tuple(0L, 100040L)
+        );
+
+    String sie = accountingService.createSieExport(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(sie).contains("#UB 0 1510 1250.50");
+    assertThat(sie).contains("#UB 0 2611 -250.10");
+    assertThat(sie).contains("#RES 0 3041 -1000.40");
+    assertThat(sie).contains("#TRANS 1510 {} 1250.50");
+    assertThat(sie).contains("#TRANS 3041 {} -1000.40");
+    assertThat(sie).contains("#TRANS 2611 {} -250.10");
+
+    SieExportReceipt receipt = accountingService.createSieExportReceipt(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(receipt.exportReady()).isTrue();
+    assertThat(receipt.totalDebitMinor()).isEqualTo(125050L);
+    assertThat(receipt.totalCreditMinor()).isEqualTo(125050L);
+    assertThat(receipt.differenceMinor()).isZero();
+
+    AnnualResultVoucherPreview preview = accountingService.createAnnualResultVoucherPreview(2026, LocalDate.of(2026, 12, 31));
+    assertThat(preview.resultMinor()).isEqualTo(100040L);
+    assertThat(preview.amountMinor()).isEqualTo(100040L);
+    assertThat(preview.debitAccountNumber()).isEqualTo("8999");
+    assertThat(preview.creditAccountNumber()).isEqualTo("2019");
+  }
+
+  @Test
+  void fractionalOreVoucherProducesExactAccountantPackageAndArchiveYearReport() {
+    LocalDate date = LocalDate.of(2026, 6, 8);
+    List<JournalEntry> entries = List.of(
+        journalEntryWithMinor(1L, "1510", "Kundfordringar", "F-1", 125050L, 0L, "Faktura 1", date),
+        journalEntryWithMinor(2L, "3041", "Forsaljning 25%", "F-1", 0L, 100040L, "Faktura 1", date),
+        journalEntryWithMinor(3L, "2611", "Utgaende moms 25%", "F-1", 0L, 25010L, "Faktura 1", date)
+    );
+    when(journalEntryRepository.findAll()).thenReturn(entries);
+    when(settingsService.getSettings()).thenReturn(AppSettings.defaults());
+    when(voucherApprovalRepository.findAll()).thenReturn(List.of());
+    when(vatFilingRepository.findAll()).thenReturn(List.of());
+    when(bankReconciliationService.createReport(any(), any())).thenReturn(
+        new se.cloudshop.bank.BankReconciliationReport(
+            LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31),
+            0, 0, 0, 0, 0, 0, 0, 0, 0, List.of()));
+    when(receivablesReportService.createAgingReport(any())).thenReturn(
+        new se.cloudshop.order.ReceivablesAgingReport(
+            LocalDate.of(2026, 12, 31), 0, 0, 0, 0, 0, 0, List.of(), List.of()));
+    when(payablesReportService.createAgingReport(any())).thenReturn(
+        new se.cloudshop.supplier.PayablesAgingReport(
+            LocalDate.of(2026, 12, 31), 0, 0, 0, 0, 0, 0, 0, List.of(), List.of()));
+
+    AccountantPackageReport pkg = accountingService.createAccountantPackageReport(
+        LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(pkg.totalRevenueMinor()).isEqualTo(100040L);
+    assertThat(pkg.totalExpensesMinor()).isZero();
+    assertThat(pkg.resultMinor()).isEqualTo(100040L);
+    assertThat(pkg.totalAssetsMinor()).isEqualTo(125050L);
+    assertThat(pkg.totalLiabilitiesAndEquityMinor()).isEqualTo(125050L);
+    assertThat(pkg.balanceDifferenceMinor()).isZero();
+    assertThat(pkg.outputVatMinor()).isEqualTo(25010L);
+    assertThat(pkg.inputVatMinor()).isZero();
+    assertThat(pkg.vatToPayMinor()).isEqualTo(25010L);
+    assertThat(pkg.trialBalanceDifferenceMinor()).isZero();
+    assertThat(pkg.journalIntegrityDifferenceMinor()).isZero();
+    assertThat(pkg.sieExportReady()).isTrue();
+
+    ArchiveYearReport archive = accountingService.createArchiveYearReport(2026);
+    assertThat(archive.journalBalanced()).isTrue();
+    assertThat(archive.items())
+        .anySatisfy(item -> {
+          assertThat(item.key()).isEqualTo("reports");
+          assertThat(item.status()).isEqualTo("ok");
+          assertThat(item.count()).isEqualTo("Resultat 1000.40 SEK");
+        });
+  }
+
+  @Test
+  void oneOreImbalanceIsDetectedByVoucherControlJournalIntegrityAndSieReceipt() {
+    LocalDate date = LocalDate.of(2026, 6, 8);
+    List<JournalEntry> entries = List.of(
+        journalEntryWithMinor(1L, "1510", "Kundfordringar", "F-1", 125050L, 0L, "Faktura 1", date),
+        journalEntryWithMinor(2L, "3041", "Forsaljning 25%", "F-1", 0L, 125049L, "Faktura 1", date)
+    );
+    when(journalEntryRepository.findAll()).thenReturn(entries);
+    when(settingsService.getSettings()).thenReturn(AppSettings.defaults());
+
+    VoucherControlReport voucherControl = accountingService.createVoucherControlReport(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(voucherControl.unbalancedVoucherCount()).isEqualTo(1);
+    assertThat(voucherControl.criticalIssueCount()).isGreaterThanOrEqualTo(1);
+    assertThat(voucherControl.issues()).anySatisfy(issue -> {
+      assertThat(issue.issueType()).isEqualTo("unbalanced_voucher");
+      assertThat(issue.debitMinor()).isEqualTo(125050L);
+      assertThat(issue.creditMinor()).isEqualTo(125049L);
+    });
+
+    JournalIntegrityReport integrity = accountingService.createJournalIntegrityReport(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(integrity.differenceMinor()).isEqualTo(1L);
+    assertThat(integrity.difference()).isNotZero();
+
+    SieExportReceipt receipt = accountingService.createSieExportReceipt(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+    assertThat(receipt.exportReady()).isFalse();
+    assertThat(receipt.differenceMinor()).isEqualTo(1L);
+  }
+
+  private JournalEntry journalEntryWithMinor(
+      Long id, String accountNumber, String accountName, String voucherNumber,
+      long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
+    JournalEntry entry = new JournalEntry(
+        null, new Account(accountNumber, accountName), voucherNumber,
+        0, 0, description, voucherDate);
+    org.springframework.test.util.ReflectionTestUtils.setField(entry, "id", id);
+    org.springframework.test.util.ReflectionTestUtils.setField(entry, "debitMinor", debitMinor);
+    org.springframework.test.util.ReflectionTestUtils.setField(entry, "creditMinor", creditMinor);
+    return entry;
   }
 
   private List<JournalEntry> savedJournalEntries() {

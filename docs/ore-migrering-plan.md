@@ -18,8 +18,8 @@ stoppa de rapporter som annu raknar i hela kronor.
 | Steg | Innehall | Klart nar |
 | --- | --- | --- |
 | 1a | Frontend laser resultat- och balansrapport fran `/v2/...` och visar oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
-| 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok visas fran `/v2/...`. | Inga skarmar laser journalbelopp i hela kronor. |
-| 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Testdata med oren ger exakta summor i alla rapporter och exporter. |
+| 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok visas fran `/v2/...`. | Klart pa branch `feat/ore-steg1-rapporter`. |
+| 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | En verifikation med oren kan sparas, balanseras och lasas efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Varje flode bokfor oren exakt; `WholeKronaMath.exactRatio` behovs inte langre. |
 | 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | API-kontrakt i oren for alla skrivvagar. |
@@ -44,3 +44,32 @@ stoppa de rapporter som annu raknar i hela kronor.
   endast visar eller jamfor belopp.
 - Rapportsidan visar resultat- och balansrapport med `formatMinorAmount`,
   och CSV-exporten anvander `/v2/.../export`.
+
+## Steg 1b: vad som andrats
+
+- Frontend laser momsrapporten fran `/v2/vat-report`, validerar oresbelopp,
+  valuta, exponent och momsrapportens summor innan den visas.
+- Momsrapportens huvudtal, belopp per momssats och momsavstamning (inklusive
+  CSV-export) visar exakta oren med `formatMinorAmount`.
+- `frontend/src/lib/report-response.js` validerar nu aven `journalMinor`
+  (`/v2/journal-entries`) och `generalLedgerMinor` (`/v2/general-ledger`),
+  inklusive valuta SEK, exponent 2, balanserade totaler och lopande saldon
+  per konto med `BigInt`.
+- Grundboken och huvudboken i Bokforing-vyn laser och visar exakta oresbelopp
+  fran `/v2/journal-entries` och `/v2/general-ledger`, och huvudboksexporter
+  gar via `/v2/general-ledger/export`.
+- Aldre kronor-falt finns tillfalligt kvar for befintliga lasande vyer och
+  jamforelser. Steg 1c ar nu genomfort pa samma branch; steg 2-5 aterstar och
+  verkliga oresverifikat samt produktionsdata ar fortfarande blockerade.
+
+## Steg 1c: vad som andrats
+
+- `AccountingService` raknar nu i exakta `long` oren for verifikationskontroll,
+  journalintegritet, SIE-export (`#TRANS`, `#IB`, `#UB`, `#RES`), SIE-kvittens,
+  bokslutsforhandsvisning, kontoteckenkontroll, momskontroll, redovisningspaket
+  och arsarkiv.
+- DTO-records har utokats med exakta `*Minor`-falt (med bakatkompatibla
+  konstruktorer), och en 1-ores obalans upptacks alltid som kritiskt fel och
+  stoppar SIE-kvittot (`exportReady=false`).
+- Enhetstester med oresbelopp (`1250,50 SEK`, `1000,40 SEK`, `250,10 SEK` samt
+  1-ores differens) verifierar alla rapporter och SIE-exporten.

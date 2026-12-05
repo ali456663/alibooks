@@ -67,8 +67,8 @@ public class VatMinorService {
       }
       long output = exact(Math.addExact(Math.addExact(output25, output12), output6));
       long payable = exact(Math.subtractExact(output, input));
-      boolean settled = !settlementVouchers.isEmpty();
-      if (!settled && from != null && to != null) {
+      boolean settled = false;
+      if (from != null && to != null) {
         Boolean found = jdbc.queryForObject(
             """
             SELECT EXISTS (
@@ -79,6 +79,7 @@ public class VatMinorService {
               GROUP BY voucher_number
               HAVING COUNT(*) >= 2
                 AND COUNT(*) FILTER (WHERE description IS DISTINCT FROM ?) = 0
+                AND COUNT(*) FILTER (WHERE debit_minor > 0 OR credit_minor > 0) > 0
                 AND COUNT(*) FILTER (WHERE currency_code IS DISTINCT FROM 'SEK'
                   OR debit IS NULL OR credit IS NULL OR debit_minor IS NULL OR credit_minor IS NULL
                   OR debit_minor < 0 OR credit_minor < 0

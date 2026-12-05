@@ -1793,6 +1793,10 @@ function App() {
   const [balanceReport, setBalanceReport] = useState(null);
   const [trialBalanceReport, setTrialBalanceReport] = useState(null);
   const trialBalanceRequest = useRef(0);
+  const [journalMinorReport, setJournalMinorReport] = useState(null);
+  const journalMinorRequest = useRef(0);
+  const [generalLedgerMinorReport, setGeneralLedgerMinorReport] = useState(null);
+  const generalLedgerMinorRequest = useRef(0);
   const [journalIntegrityReport, setJournalIntegrityReport] = useState(null);
   const [archiveYearReport, setArchiveYearReport] = useState(null);
   const [auditIntegrityReport, setAuditIntegrityReport] = useState(null);
@@ -2631,6 +2635,16 @@ function App() {
     }
   }, [token, activeView, vatPeriodFrom, vatPeriodTo]);
 
+  useEffect(() => {
+    const accountFilter = /^\d{4}$/.test(bookkeepingSearch.trim()) ? bookkeepingSearch.trim() : "";
+    if (!token || activeView !== "bookkeeping" || !accountFilter) {
+      generalLedgerMinorRequest.current++;
+      setGeneralLedgerMinorReport(null);
+      return;
+    }
+    loadGeneralLedgerMinorReport(token, accountFilter);
+  }, [token, activeView, bookkeepingSearch, bookkeepingDateFrom, bookkeepingDateTo]);
+
   function authHeaders(authToken = token) {
     return {
       Authorization: `Bearer ${authToken}`
@@ -2721,10 +2735,10 @@ function App() {
       if (vatPeriodFrom) query.set("from", vatPeriodFrom);
       if (vatPeriodTo) query.set("to", vatPeriodTo);
       const suffix = query.toString() ? `?${query.toString()}` : "";
-      const response = await fetch(`${apiUrl}/vat-report${suffix}`, {
+      const response = await fetch(`${apiUrl}/v2/vat-report${suffix}`, {
         headers: authHeaders(authToken)
       });
-      setVatReport(await readReportResponse(response, "vat", fallback));
+      setVatReport(await readReportResponse(response, "vatMinor", fallback));
     } catch (error) {
       setError(error?.message || fallback);
     }
@@ -3330,21 +3344,66 @@ function App() {
     }
   }
 
-  async function loadJournalEntries(authToken = token) {
+  async function loadGeneralLedgerMinorReport(authToken = token, accountNumber = "") {
+    if (!authToken || !accountNumber) {
+      generalLedgerMinorRequest.current++;
+      setGeneralLedgerMinorReport(null);
+      return;
+    }
+    const requestId = ++generalLedgerMinorRequest.current;
+    const fallback = language === "sv" ? "Kunde inte hamta huvudbok i oren." : "Could not load general ledger in minor units.";
     try {
-      const response = await fetch(`${apiUrl}/journal-entries`, {
+      const response = await fetch(`${apiUrl}/v2/general-ledger${selectedBookkeepingQuery(accountNumber)}`, {
         headers: authHeaders(authToken)
       });
+      const report = await readReportResponse(response, "generalLedgerMinor", fallback);
+      if (requestId === generalLedgerMinorRequest.current) setGeneralLedgerMinorReport(report);
+    } catch (error) {
+      if (requestId === generalLedgerMinorRequest.current) {
+        setGeneralLedgerMinorReport(null);
+        setError(error?.message || fallback);
+      }
+    }
+  }
+
+  async function loadJournalEntries(authToken = token) {
+    const requestId = ++journalMinorRequest.current;
+    const minorFallback = language === "sv" ? "Kunde inte hamta grundbok i oren." : "Could not load journal in minor units.";
+    try {
+      const [minorResponse, response] = await Promise.all([
+        fetch(`${apiUrl}/v2/journal-entries`, { headers: authHeaders(authToken) }),
+        fetch(`${apiUrl}/journal-entries`, { headers: authHeaders(authToken) })
+      ]);
+      const minorReport = await readReportResponse(minorResponse, "journalMinor", minorFallback);
       const data = await response.json();
       if (!response.ok || !Array.isArray(data)) {
-        setJournalEntries([]);
+        if (requestId === journalMinorRequest.current) {
+          setJournalEntries([]);
+          setJournalMinorReport(null);
+        }
         setError(apiErrorMessage(data, "Could not load journal entries."));
         return;
       }
-      setJournalEntries(data);
+      const minorById = new Map(minorReport.entries.map((entry) => [String(entry.journalEntryId), entry]));
+      const merged = data.map((entry) => {
+        const minor = minorById.get(String(entry.id));
+        if (!minor) return entry;
+        return {
+          ...entry,
+          debitMinor: minor.debitMinor,
+          creditMinor: minor.creditMinor
+        };
+      });
+      if (requestId === journalMinorRequest.current) {
+        setJournalMinorReport(minorReport);
+        setJournalEntries(merged);
+      }
       loadJournalIntegrityReport(authToken);
-    } catch {
-      setError("Could not load journal entries.");
+    } catch (error) {
+      if (requestId === journalMinorRequest.current) {
+        setJournalMinorReport(null);
+      }
+      setError(error?.message || "Could not load journal entries.");
       setJournalIntegrityReport(null);
     }
   }
@@ -7657,7 +7716,7 @@ function App() {
 
   async function downloadGeneralLedgerCsv() {
     setError("");
-    await downloadCsv(`/general-ledger/export${selectedBookkeepingQuery()}`, "huvudbok.csv", language === "sv" ? "Kunde inte exportera huvudbok." : "Could not export general ledger.");
+    await downloadCsv(`/v2/general-ledger/export${selectedBookkeepingQuery()}`, "huvudbok-oren.csv", language === "sv" ? "Kunde inte exportera huvudbok i oren." : "Could not export general ledger in minor units.");
   }
 
   async function downloadGeneralLedgerMinorCsv() {
@@ -7703,7 +7762,7 @@ function App() {
       return;
     }
 
-    await downloadCsv(`/general-ledger/export${selectedBookkeepingQuery(bookkeepingAccountSearch)}`, `huvudbok-${bookkeepingAccountSearch}.csv`, language === "sv" ? "Kunde inte exportera huvudbok for kontot." : "Could not export ledger for this account.");
+    await downloadCsv(`/v2/general-ledger/export${selectedBookkeepingQuery(bookkeepingAccountSearch)}`, `huvudbok-${bookkeepingAccountSearch}-oren.csv`, language === "sv" ? "Kunde inte exportera huvudbok for kontot i oren." : "Could not export ledger for this account in minor units.");
   }
 
   function openAccountTrace(accountNumber) {
@@ -13959,23 +14018,13 @@ function App() {
     }
   }
 
-  function downloadVatReportCsv() {
+  async function downloadVatReportCsv() {
     setError("");
-    const report = vatReport || { outputVat: 0, inputVat: 0, vatToPay: 0 };
-    const rows = [
-      ["Rad", "Konto", "Belopp"],
-      [t.outputVat, "2611 + 2621 + 2631", report.outputVat || 0],
-      [language === "sv" ? "Underlag 25 %" : "Tax base 25%", "3041", report.salesBase25 || 0],
-      [language === "sv" ? "Utgaende moms 25 %" : "Output VAT 25%", "2611", report.outputVat25 || 0],
-      [language === "sv" ? "Underlag 12 %" : "Tax base 12%", "3042", report.salesBase12 || 0],
-      [language === "sv" ? "Utgaende moms 12 %" : "Output VAT 12%", "2621", report.outputVat12 || 0],
-      [language === "sv" ? "Underlag 6 %" : "Tax base 6%", "3043", report.salesBase6 || 0],
-      [language === "sv" ? "Utgaende moms 6 %" : "Output VAT 6%", "2631", report.outputVat6 || 0],
-      [t.inputVat, "2641", report.inputVat || 0],
-      [t.vatToPay, "", report.vatToPay || 0]
-    ];
-
-    downloadLocalCsv("vat-report.csv", rows);
+    const query = new URLSearchParams();
+    if (vatPeriodFrom) query.set("from", vatPeriodFrom);
+    if (vatPeriodTo) query.set("to", vatPeriodTo);
+    await downloadCsv(`/v2/vat-report/export${query.size ? `?${query}` : ""}`,
+      "momsrapport-oren.csv", language === "sv" ? "Kunde inte exportera momsrapport i oren." : "Could not export VAT report in minor units.");
   }
 
   function downloadVatReconciliationCsv() {
@@ -13983,11 +14032,11 @@ function App() {
     const rows = [
       ["Momsperiod fran", vatPeriodFrom || "-", "Momsperiod till", vatPeriodTo || "-"],
       ["Status", vatPeriodStatusText],
-      ["Intakter exkl. moms", vatPeriodRevenue],
-      ["Kostnader exkl. moms", vatPeriodExpenses],
-      ["Utgaende moms 2611 + 2621 + 2631", vatPeriodOutputVat],
-      ["Ingaende moms 2641", vatPeriodInputVat],
-      ["Moms att betala/fa tillbaka", vatPeriodToPay],
+      ["Intakter exkl. moms", formatMinorAmount(vatPeriodRevenueMinor, language)],
+      ["Kostnader exkl. moms", formatMinorAmount(vatPeriodExpensesMinor, language)],
+      ["Utgaende moms 2611 + 2621 + 2631", formatMinorAmount(vatPeriodOutputVatMinor, language)],
+      ["Ingaende moms 2641", formatMinorAmount(vatPeriodInputVatMinor, language)],
+      ["Moms att betala/fa tillbaka", formatMinorAmount(vatPeriodToPayMinor, language)],
       ["Verifikat", vatPeriodVoucherNumbers.size],
       [],
       ["Datum", "Verifikat", "Konto", "Kontonamn", "Beskrivning", "Debet", "Kredit"]
@@ -14003,8 +14052,8 @@ function App() {
           entry.accountNumber || "",
           entry.accountName || "",
           entry.description || "",
-          entry.debit || 0,
-          entry.credit || 0
+          formatMinorAmount(entryMinorAmount(entry, "debitMinor"), language),
+          formatMinorAmount(entryMinorAmount(entry, "creditMinor"), language)
         ]);
       });
 
@@ -14307,6 +14356,10 @@ function App() {
     setStripePayouts([]);
     trialBalanceRequest.current++;
     setTrialBalanceReport(null);
+    journalMinorRequest.current++;
+    setJournalMinorReport(null);
+    generalLedgerMinorRequest.current++;
+    setGeneralLedgerMinorReport(null);
   }
 
   function handleSessionExpired() {
@@ -14761,6 +14814,7 @@ function App() {
   const monthlyReportResultTotal = monthlyReportRows.reduce((sum, row) => sum + row.result, 0);
   const monthlyReportVatToPayTotal = monthlyReportRows.reduce((sum, row) => sum + row.vatToPay, 0);
   const monthlyReportCashChangeTotal = monthlyReportRows.reduce((sum, row) => sum + row.cashChange, 0);
+  const entryMinorAmount = (entry, field) => (Number.isSafeInteger(entry?.[field]) ? entry[field] : 0);
   const vatPeriodEntries = journalEntries.filter((entry) => {
     const voucherDate = String(entry.voucherDate || entry.createdAt || "").slice(0, 10);
     if (!voucherDate) return false;
@@ -14769,19 +14823,30 @@ function App() {
     if (isVatSettlementJournalEntry(entry)) return false;
     return true;
   });
-  const vatPeriodOutputVat = vatPeriodEntries
-    .filter((entry) => ["2611", "2621", "2631"].includes(entry.accountNumber))
-    .reduce((sum, entry) => sum + (entry.credit || 0) - (entry.debit || 0), 0);
-  const vatPeriodInputVat = vatPeriodEntries
-    .filter((entry) => entry.accountNumber === "2641")
-    .reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0);
-  const vatPeriodToPay = vatPeriodOutputVat - vatPeriodInputVat;
-  const vatPeriodRevenue = vatPeriodEntries
+  const vatPeriodOutputVatMinor = vatReport
+    ? vatReport.outputVatMinor
+    : vatPeriodEntries
+      .filter((entry) => ["2611", "2621", "2631"].includes(entry.accountNumber))
+      .reduce((sum, entry) => sum + entryMinorAmount(entry, "creditMinor") - entryMinorAmount(entry, "debitMinor"), 0);
+  const vatPeriodInputVatMinor = vatReport
+    ? vatReport.inputVatMinor
+    : vatPeriodEntries
+      .filter((entry) => entry.accountNumber === "2641")
+      .reduce((sum, entry) => sum + entryMinorAmount(entry, "debitMinor") - entryMinorAmount(entry, "creditMinor"), 0);
+  const vatPeriodToPayMinor = vatReport
+    ? vatReport.vatToPayMinor
+    : vatPeriodOutputVatMinor - vatPeriodInputVatMinor;
+  const vatPeriodRevenueMinor = vatPeriodEntries
     .filter((entry) => String(entry.accountNumber || "").startsWith("3"))
-    .reduce((sum, entry) => sum + (entry.credit || 0) - (entry.debit || 0), 0);
-  const vatPeriodExpenses = vatPeriodEntries
+    .reduce((sum, entry) => sum + entryMinorAmount(entry, "creditMinor") - entryMinorAmount(entry, "debitMinor"), 0);
+  const vatPeriodExpensesMinor = vatPeriodEntries
     .filter((entry) => ["4", "5", "6", "7"].some((prefix) => String(entry.accountNumber || "").startsWith(prefix)))
-    .reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0);
+    .reduce((sum, entry) => sum + entryMinorAmount(entry, "debitMinor") - entryMinorAmount(entry, "creditMinor"), 0);
+  const vatPeriodOutputVat = vatPeriodOutputVatMinor / 100;
+  const vatPeriodInputVat = vatPeriodInputVatMinor / 100;
+  const vatPeriodToPay = vatPeriodToPayMinor / 100;
+  const vatPeriodRevenue = vatPeriodRevenueMinor / 100;
+  const vatPeriodExpenses = vatPeriodExpensesMinor / 100;
   const vatPeriodVoucherNumbers = new Set(vatPeriodEntries.map((entry) => entry.voucherNumber).filter(Boolean));
   const vatPeriodHasData = vatPeriodEntries.length > 0;
   const vatPeriodStatusText = !vatPeriodHasData
@@ -16575,7 +16640,9 @@ function App() {
         expense: entry.expense || null,
         rows: [],
         debit: 0,
-        credit: 0
+        credit: 0,
+        debitMinor: 0,
+        creditMinor: 0
       };
     }
 
@@ -16589,6 +16656,8 @@ function App() {
     }
     groups[key].debit += entry.debit || 0;
     groups[key].credit += entry.credit || 0;
+    groups[key].debitMinor += entryMinorAmount(entry, "debitMinor");
+    groups[key].creditMinor += entryMinorAmount(entry, "creditMinor");
 
     if (new Date(entry.voucherDate || entry.createdAt || 0) > new Date(groups[key].voucherDate || groups[key].createdAt || 0)) {
       groups[key].createdAt = entry.createdAt;
@@ -16650,6 +16719,9 @@ function App() {
   const filteredJournalDebit = filteredJournalGroups.reduce((sum, group) => sum + group.debit, 0);
   const filteredJournalCredit = filteredJournalGroups.reduce((sum, group) => sum + group.credit, 0);
   const filteredJournalDifference = filteredJournalDebit - filteredJournalCredit;
+  const filteredJournalDebitMinor = filteredJournalGroups.reduce((sum, group) => sum + group.debitMinor, 0);
+  const filteredJournalCreditMinor = filteredJournalGroups.reduce((sum, group) => sum + group.creditMinor, 0);
+  const filteredJournalDifferenceMinor = filteredJournalDebitMinor - filteredJournalCreditMinor;
   const monthlyCloseRange = monthRangeFromKey(monthCloseSelectedMonth);
   const monthlyCloseRow = monthlyReportRows.find((row) => row.monthKey === monthCloseSelectedMonth) || {
     monthKey: monthCloseSelectedMonth,
@@ -17711,13 +17783,17 @@ function App() {
         monthKey,
         voucherCount: 0,
         debit: 0,
-        credit: 0
+        credit: 0,
+        debitMinor: 0,
+        creditMinor: 0
       };
     }
 
     summary[monthKey].voucherCount += 1;
     summary[monthKey].debit += group.debit || 0;
     summary[monthKey].credit += group.credit || 0;
+    summary[monthKey].debitMinor += group.debitMinor || 0;
+    summary[monthKey].creditMinor += group.creditMinor || 0;
 
     return summary;
   }, {})).sort((first, second) => String(second.monthKey).localeCompare(String(first.monthKey)));
@@ -17730,12 +17806,16 @@ function App() {
           accountNumber: entry.accountNumber || "-",
           accountName: entry.accountName || "-",
           debit: 0,
-          credit: 0
+          credit: 0,
+          debitMinor: 0,
+          creditMinor: 0
         };
       }
 
       summary[key].debit += entry.debit || 0;
       summary[key].credit += entry.credit || 0;
+      summary[key].debitMinor += entryMinorAmount(entry, "debitMinor");
+      summary[key].creditMinor += entryMinorAmount(entry, "creditMinor");
     });
 
     return summary;
@@ -17767,7 +17847,10 @@ function App() {
   const activeBookkeepingVoucherDifference = activeBookkeepingVoucher
     ? activeBookkeepingVoucher.debit - activeBookkeepingVoucher.credit
     : 0;
-  const unbalancedJournalGroups = journalGroups.filter((group) => (group.debit || 0) !== (group.credit || 0));
+  const activeBookkeepingVoucherDifferenceMinor = activeBookkeepingVoucher
+    ? activeBookkeepingVoucher.debitMinor - activeBookkeepingVoucher.creditMinor
+    : 0;
+  const unbalancedJournalGroups = journalGroups.filter((group) => (group.debitMinor || 0) !== (group.creditMinor || 0));
   const closeChecklistItems = [
     {
       key: "balanced-vouchers",
@@ -26324,6 +26407,26 @@ function App() {
   const traceabilityMissingVoucherCount = traceabilityRows.filter((row) => row.status === "warning").length;
   traceabilityReviewCount = traceabilityRows.filter((row) => row.status !== "good").length;
   traceabilityReadyCount = traceabilityRows.filter((row) => row.status === "good").length;
+  const activeGeneralLedgerAccount = bookkeepingAccountSearch
+    ? generalLedgerMinorReport?.accounts?.find((account) => account.accountNumber === bookkeepingAccountSearch) || null
+    : null;
+  const activeAccountOpeningBalanceMinor = activeGeneralLedgerAccount ? activeGeneralLedgerAccount.openingBalanceMinor : 0;
+  const activeAccountLedgerMinorRows = activeGeneralLedgerAccount
+    ? activeGeneralLedgerAccount.entries.map((entry) => ({
+      journalEntryId: entry.journalEntryId,
+      voucherNumber: entry.voucherNumber,
+      voucherDate: entry.voucherDate || String(entry.createdAt || "").slice(0, 10),
+      description: entry.description || "",
+      correctionOfVoucherNumber: entry.correctionOfVoucherNumber || "",
+      debitMinor: entry.debitMinor,
+      creditMinor: entry.creditMinor,
+      runningBalanceMinor: entry.runningBalanceMinor
+    }))
+    : [];
+  const activeAccountPeriodDebitMinor = activeGeneralLedgerAccount ? activeGeneralLedgerAccount.periodDebitMinor : 0;
+  const activeAccountPeriodCreditMinor = activeGeneralLedgerAccount ? activeGeneralLedgerAccount.periodCreditMinor : 0;
+  const activeAccountPeriodChangeMinor = activeAccountPeriodDebitMinor - activeAccountPeriodCreditMinor;
+  const activeAccountClosingBalanceMinor = activeGeneralLedgerAccount ? activeGeneralLedgerAccount.closingBalanceMinor : 0;
   const activeAccountOpeningBalance = bookkeepingAccountSearch && bookkeepingDateFrom
     ? journalGroups
       .filter(matchesBookkeepingTypeFilter)
@@ -38208,15 +38311,15 @@ function App() {
           <div className="vat-report">
             <article>
               <span>{t.outputVat} 2611 + 2621 + 2631</span>
-              <strong>{vatReport?.outputVat || 0} SEK</strong>
+              <strong>{vatReport ? formatMinorAmount(vatReport.outputVatMinor, language) : "-"}</strong>
             </article>
             <article>
               <span>{t.inputVat} 2641</span>
-              <strong>{vatReport?.inputVat || 0} SEK</strong>
+              <strong>{vatReport ? formatMinorAmount(vatReport.inputVatMinor, language) : "-"}</strong>
             </article>
             <article>
               <span>{t.vatToPay}</span>
-              <strong>{vatReport?.vatToPay || 0} SEK</strong>
+              <strong>{vatReport ? formatMinorAmount(vatReport.vatToPayMinor, language) : "-"}</strong>
             </article>
           </div>
 
@@ -38305,36 +38408,36 @@ function App() {
           <div className="expense-summary-grid vat-reconciliation-summary-grid">
             <article>
               <span>{language === "sv" ? "Intakter exkl. moms" : "Revenue excl. VAT"}</span>
-              <strong>{vatPeriodRevenue} SEK</strong>
+              <strong>{formatMinorAmount(vatPeriodRevenueMinor, language)}</strong>
             </article>
             <article>
               <span>{language === "sv" ? "Kostnader exkl. moms" : "Expenses excl. VAT"}</span>
-              <strong>{vatPeriodExpenses} SEK</strong>
+              <strong>{formatMinorAmount(vatPeriodExpensesMinor, language)}</strong>
             </article>
             <article>
               <span>{t.outputVat} 2611 + 2621 + 2631</span>
-              <strong>{vatPeriodOutputVat} SEK</strong>
+              <strong>{formatMinorAmount(vatPeriodOutputVatMinor, language)}</strong>
             </article>
             <article>
               <span>{t.inputVat} 2641</span>
-              <strong>{vatPeriodInputVat} SEK</strong>
+              <strong>{formatMinorAmount(vatPeriodInputVatMinor, language)}</strong>
             </article>
-            <article className={vatPeriodToPay >= 0 ? "balanced-summary" : "unbalanced-summary"}>
+            <article className={vatPeriodToPayMinor >= 0 ? "balanced-summary" : "unbalanced-summary"}>
               <span>{language === "sv" ? "Periodens moms" : "Period VAT"}</span>
-              <strong>{vatPeriodToPay} SEK</strong>
+              <strong>{formatMinorAmount(vatPeriodToPayMinor, language)}</strong>
             </article>
           </div>
 
           <div className="vat-reconciliation-panel">
-            <article className={vatPeriodToPay > 0 ? "vat-status-card pay" : vatPeriodToPay < 0 ? "vat-status-card reclaim" : "vat-status-card neutral"}>
+            <article className={vatPeriodToPayMinor > 0 ? "vat-status-card pay" : vatPeriodToPayMinor < 0 ? "vat-status-card reclaim" : "vat-status-card neutral"}>
               <span>{language === "sv" ? "Status" : "Status"}</span>
               <strong>{vatPeriodStatusText}</strong>
               <p>
-                {vatPeriodToPay > 0
+                {vatPeriodToPayMinor > 0
                   ? (language === "sv"
                     ? "Beloppet ar preliminart moms att betala for vald period. Kontrollera alltid perioden mot Skatteverket innan deklaration."
                     : "This is the preliminary VAT to pay for the selected period. Always verify the period with the tax authority before filing.")
-                  : vatPeriodToPay < 0
+                  : vatPeriodToPayMinor < 0
                     ? (language === "sv"
                       ? "Negativt belopp betyder preliminar moms att fa tillbaka. Kontrollera underlag och period innan deklaration."
                       : "A negative amount means preliminary VAT to reclaim. Check receipts and period before filing.")
@@ -39088,18 +39191,18 @@ function App() {
                   </article>
                   <article>
                     <span>{t.debit}</span>
-                    <strong>{activeBookkeepingVoucher.debit} SEK</strong>
+                    <strong>{formatMinorAmount(activeBookkeepingVoucher.debitMinor, language)}</strong>
                   </article>
                   <article>
                     <span>{t.credit}</span>
-                    <strong>{activeBookkeepingVoucher.credit} SEK</strong>
+                    <strong>{formatMinorAmount(activeBookkeepingVoucher.creditMinor, language)}</strong>
                   </article>
-                  <article className={activeBookkeepingVoucherDifference === 0 ? "balanced-summary" : "unbalanced-summary"}>
+                  <article className={activeBookkeepingVoucherDifferenceMinor === 0 ? "balanced-summary" : "unbalanced-summary"}>
                     <span>{language === "sv" ? "Status" : "Status"}</span>
                     <strong>
-                      {activeBookkeepingVoucherDifference === 0
+                      {activeBookkeepingVoucherDifferenceMinor === 0
                         ? (language === "sv" ? "Balanserar" : "Balanced")
-                        : `${language === "sv" ? "Differens" : "Difference"} ${activeBookkeepingVoucherDifference} SEK`}
+                        : `${language === "sv" ? "Differens" : "Difference"} ${formatMinorAmount(activeBookkeepingVoucherDifferenceMinor, language)}`}
                     </strong>
                   </article>
                 </div>
@@ -39114,31 +39217,31 @@ function App() {
                     <div className="journal-row" key={`voucher-detail-${entry.id}`}>
                       <span>{entry.accountNumber} {entry.accountName}</span>
                       <span>{entry.description}</span>
-                      <span>{entry.debit} SEK</span>
-                      <span>{entry.credit} SEK</span>
+                      <span>{formatMinorAmount(entryMinorAmount(entry, "debitMinor"), language)}</span>
+                      <span>{formatMinorAmount(entryMinorAmount(entry, "creditMinor"), language)}</span>
                     </div>
                   ))}
                 </div>
               </div>
             )}
-            {bookkeepingAccountSearch && activeAccountLedgerRows.length > 0 && (
+            {bookkeepingAccountSearch && activeGeneralLedgerAccount && (
               <>
                 <div className="expense-summary-grid active-account-summary-grid">
                   <article>
                     <span>{language === "sv" ? "Ingaende saldo" : "Opening balance"}</span>
-                    <strong>{activeAccountOpeningBalance} SEK</strong>
+                    <strong>{formatMinorAmount(activeAccountOpeningBalanceMinor, language)}</strong>
                   </article>
                   <article>
                     <span>{language === "sv" ? "Period debet" : "Period debit"}</span>
-                    <strong>{activeAccountPeriodDebit} SEK</strong>
+                    <strong>{formatMinorAmount(activeAccountPeriodDebitMinor, language)}</strong>
                   </article>
                   <article>
                     <span>{language === "sv" ? "Period kredit" : "Period credit"}</span>
-                    <strong>{activeAccountPeriodCredit} SEK</strong>
+                    <strong>{formatMinorAmount(activeAccountPeriodCreditMinor, language)}</strong>
                   </article>
-                  <article className={activeAccountPeriodChange === 0 ? "balanced-summary" : ""}>
+                  <article className={activeAccountPeriodChangeMinor === 0 ? "balanced-summary" : ""}>
                     <span>{language === "sv" ? "Utgaende saldo" : "Closing balance"}</span>
-                    <strong>{activeAccountClosingBalance} SEK</strong>
+                    <strong>{formatMinorAmount(activeAccountClosingBalanceMinor, language)}</strong>
                   </article>
                 </div>
                 <div className="account-table active-account-ledger">
@@ -39157,13 +39260,13 @@ function App() {
                       <strong>{language === "sv" ? "Ingaende" : "Opening"}</strong>
                       <span>-</span>
                       <span>{language === "sv" ? "Ingaende saldo fore perioden" : "Opening balance before period"}</span>
-                      <span>0 SEK</span>
-                      <span>0 SEK</span>
-                      <strong>{activeAccountOpeningBalance} SEK</strong>
+                      <span>{formatMinorAmount(0, language)}</span>
+                      <span>{formatMinorAmount(0, language)}</span>
+                      <strong>{formatMinorAmount(activeAccountOpeningBalanceMinor, language)}</strong>
                     </div>
                   )}
-                  {activeAccountLedgerRows.map((row, index) => (
-                    <div className="account-row active-account-ledger-row" key={`${row.voucherNumber}-${index}`}>
+                  {activeAccountLedgerMinorRows.map((row, index) => (
+                    <div className="account-row active-account-ledger-row" key={`${row.journalEntryId || row.voucherNumber}-${index}`}>
                       <span>{row.voucherDate || "-"}</span>
                       <button
                         type="button"
@@ -39173,11 +39276,11 @@ function App() {
                       >
                         {row.voucherNumber}
                       </button>
-                      <span>{row.sourceLabel}</span>
+                      <span>{row.correctionOfVoucherNumber ? `${language === "sv" ? "Rattelse" : "Correction"} ${row.correctionOfVoucherNumber}` : "v2"}</span>
                       <span>{row.description}</span>
-                      <span>{row.debit} SEK</span>
-                      <span>{row.credit} SEK</span>
-                      <strong>{row.balance} SEK</strong>
+                      <span>{formatMinorAmount(row.debitMinor, language)}</span>
+                      <span>{formatMinorAmount(row.creditMinor, language)}</span>
+                      <strong>{formatMinorAmount(row.runningBalanceMinor, language)}</strong>
                     </div>
                   ))}
                 </div>
@@ -39260,15 +39363,15 @@ function App() {
               </article>
               <article>
                 <span>{t.debit}</span>
-                <strong>{filteredJournalDebit} SEK</strong>
+                <strong>{formatMinorAmount(filteredJournalDebitMinor, language)}</strong>
               </article>
               <article>
                 <span>{t.credit}</span>
-                <strong>{filteredJournalCredit} SEK</strong>
+                <strong>{formatMinorAmount(filteredJournalCreditMinor, language)}</strong>
               </article>
-              <article className={filteredJournalDifference === 0 ? "balanced-summary" : "unbalanced-summary"}>
+              <article className={filteredJournalDifferenceMinor === 0 ? "balanced-summary" : "unbalanced-summary"}>
                 <span>{language === "sv" ? "Differens" : "Difference"}</span>
-                <strong>{filteredJournalDifference} SEK</strong>
+                <strong>{formatMinorAmount(filteredJournalDifferenceMinor, language)}</strong>
               </article>
             </div>
 
@@ -39282,7 +39385,7 @@ function App() {
                   <span>{language === "sv" ? "Differens" : "Difference"}</span>
                 </div>
                 {filteredJournalMonthlySummary.map((month) => {
-                  const difference = month.debit - month.credit;
+                  const differenceMinor = month.debitMinor - month.creditMinor;
 
                   return (
                     <div className="account-row bookkeeping-monthly-row" key={month.monthKey}>
@@ -39300,9 +39403,9 @@ function App() {
                         {formatMonthLabel(month.monthKey, language)}
                       </button>
                       <span>{month.voucherCount}</span>
-                      <span>{month.debit} SEK</span>
-                      <span>{month.credit} SEK</span>
-                      <strong className={difference === 0 ? "balanced-text" : "unbalanced-text"}>{difference} SEK</strong>
+                      <span>{formatMinorAmount(month.debitMinor, language)}</span>
+                      <span>{formatMinorAmount(month.creditMinor, language)}</span>
+                      <strong className={differenceMinor === 0 ? "balanced-text" : "unbalanced-text"}>{formatMinorAmount(differenceMinor, language)}</strong>
                     </div>
                   );
                 })}
@@ -39329,9 +39432,9 @@ function App() {
                       {account.accountNumber}
                     </button>
                     <span>{account.accountName}</span>
-                    <span>{account.debit} SEK</span>
-                    <span>{account.credit} SEK</span>
-                    <strong>{account.debit - account.credit} SEK</strong>
+                    <span>{formatMinorAmount(account.debitMinor, language)}</span>
+                    <span>{formatMinorAmount(account.creditMinor, language)}</span>
+                    <strong>{formatMinorAmount(account.debitMinor - account.creditMinor, language)}</strong>
                   </div>
                 ))}
               </div>
@@ -39424,8 +39527,8 @@ function App() {
                     </div>
                     <div className="journal-header-actions">
                       <div className="journal-totals">
-                        <span>{t.debit}: {group.debit} SEK</span>
-                        <span>{t.credit}: {group.credit} SEK</span>
+                        <span>{t.debit}: {formatMinorAmount(group.debitMinor, language)}</span>
+                        <span>{t.credit}: {formatMinorAmount(group.creditMinor, language)}</span>
                       </div>
                       <button
                         type="button"
@@ -39470,8 +39573,8 @@ function App() {
                             {language === "sv" ? "Kod" : "Code"}: {journalEntryIntegrityCode(entry, group).slice(0, 12)}
                           </small>
                         </span>
-                        <span>{entry.debit} SEK</span>
-                        <span>{entry.credit} SEK</span>
+                        <span>{formatMinorAmount(entryMinorAmount(entry, "debitMinor"), language)}</span>
+                        <span>{formatMinorAmount(entryMinorAmount(entry, "creditMinor"), language)}</span>
                       </div>
                     ))}
                   </div>
@@ -39584,13 +39687,13 @@ function App() {
 
           <div className="expense-summary-grid vat-reconciliation-summary-grid">
             {[25, 12, 6].map((rate) => {
-              const base = vatReport?.[`salesBase${rate}`] || 0;
-              const vat = vatReport?.[`outputVat${rate}`] || 0;
+              const base = vatReport?.[`salesBase${rate}Minor`];
+              const vat = vatReport?.[`outputVat${rate}Minor`];
               return (
                 <article key={rate}>
                   <span>{language === "sv" ? `Underlag ${rate} %` : `${rate}% tax base`}</span>
-                  <strong>{base} SEK</strong>
-                  <small>{language === "sv" ? `Utgaende moms: ${vat} SEK` : `Output VAT: ${vat} SEK`}</small>
+                  <strong>{base == null ? "-" : formatMinorAmount(base, language)}</strong>
+                  <small>{language === "sv" ? "Utgaende moms: " : "Output VAT: "}{vat == null ? "-" : formatMinorAmount(vat, language)}</small>
                 </article>
               );
             })}
