@@ -18,7 +18,9 @@ public interface JournalEntryRepository extends JpaRepository<JournalEntry, Long
 
   // The list is serialized after the transaction has ended (open-in-view is off), so the
   // evidence must be loaded here; otherwise getEvidenceHash() fails on a lazy proxy.
-  @EntityGraph(attributePaths = "voucherEvidence")
+  // LOAD keeps the eager invoice/expense/supplier invoice links: the default FETCH graph would
+  // make them lazy proxies and the JSON response would break off at the first booked expense.
+  @EntityGraph(attributePaths = "voucherEvidence", type = EntityGraph.EntityGraphType.LOAD)
   @Query("select entry from JournalEntry entry order by entry.id")
   List<JournalEntry> findAllWithEvidence();
 

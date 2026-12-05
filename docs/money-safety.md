@@ -622,3 +622,13 @@ Kontrollerna ar lasande. De rattar aldrig historiska rader och ersatter inte
 databasskydd vid varje ny bokning. Utred avvikelser mot originalunderlag
 och skapa nya rattelser enligt ordinarie process. Produktionssparren for
 auktoritativa oren och kravet pa verkligt restore-bevis kvarstar.
+
+## Leverantorsfakturor lagras i oren (2026-12-05)
+
+`supplier_invoices` (total, moms, netto, betalt) och
+`supplier_invoice_payments.amount` ar `numeric(19,2)` med exakta oreskuggor
+(`supplier-numeric-v1`). API och formular tar hogst tva decimaler; fler
+decimaler nekas med 400. Leverantorsreskontran, reskontrakontrollen
+1510/2440 och periodlasningens leverantorsskulder raknar i oren. En
+leverantorsfaktura dar oreskugga och kronbelopp inte stammer stoppas med 409.
+Se [oremigreringen](ore-migrering-plan.md).

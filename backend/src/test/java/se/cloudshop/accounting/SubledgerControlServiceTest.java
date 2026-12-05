@@ -47,7 +47,7 @@ class SubledgerControlServiceTest {
     when(journal.findAll()).thenReturn(List.of(customerEntry(1, 125, 0, date), customerEntry(1, 0, 50, date)));
     var report = service.createReport(date);
     assertThat(report.status()).isEqualTo("MATCHED");
-    assertThat(report.accounts().get(0).ledgerBalance()).isEqualTo(75);
+    assertThat(report.accounts().get(0).ledgerBalance()).isEqualByComparingTo("75");
     assertThat(report.accounts().get(0).difference()).isZero();
   }
 
@@ -57,13 +57,13 @@ class SubledgerControlServiceTest {
     ReflectionTestUtils.setField(invoice, "id", 2L);
     PayablesAgingInvoice row = mock(PayablesAgingInvoice.class);
     when(row.invoiceId()).thenReturn(2L);
-    when(row.remainingAmount()).thenReturn(75);
+    when(row.remainingAmountMinor()).thenReturn(7500L);
     when(payables.createAgingReport(any())).thenReturn(new PayablesAgingReport(date, 1, 75, 75, 0, 0, 0, 0, List.of(), List.of(row)));
     when(journal.findAll()).thenReturn(List.of(
         new JournalEntry(null, null, invoice, new Account("2440", "Payables"), "L-1", 0, 125, "test", date),
         new JournalEntry(null, null, invoice, new Account("2440", "Payables"), "LB-1", 50, 0, "test", date)));
     assertThat(service.createReport(date).status()).isEqualTo("MATCHED");
-    assertThat(service.createReport(date).accounts().get(1).ledgerBalance()).isEqualTo(75);
+    assertThat(service.createReport(date).accounts().get(1).ledgerBalance()).isEqualByComparingTo("75");
   }
 
   @Test
@@ -74,7 +74,8 @@ class SubledgerControlServiceTest {
     assertThat(report.status()).isEqualTo("REVIEW_REQUIRED");
     assertThat(report.accounts().get(0).difference()).isZero();
     assertThat(report.accounts().get(0).differences()).extracting(SubledgerControlReport.InvoiceDifference::difference)
-        .containsExactly(-25, 25);
+        .usingElementComparator(java.math.BigDecimal::compareTo)
+        .containsExactly(java.math.BigDecimal.valueOf(-25), java.math.BigDecimal.valueOf(25));
   }
 
   @Test
@@ -114,7 +115,7 @@ class SubledgerControlServiceTest {
     assertThat(account.status()).isEqualTo("REVIEW_REQUIRED");
     assertThat(account.differences()).singleElement().satisfies(row -> {
       assertThat(row.invoiceId()).isEqualTo(1L);
-      assertThat(row.ledgerBalance()).isEqualTo(-50);
+      assertThat(row.ledgerBalance()).isEqualByComparingTo("-50");
     });
   }
 
@@ -130,20 +131,36 @@ class SubledgerControlServiceTest {
   }
 
   @Test
-  void largeAggregateFailsInsteadOfWrapping() {
+  void largeAggregateIsComparedExactlyWithoutIntegerLimit() {
     expectedCustomers(row(1, 1_500_000_000), row(2, 1_500_000_000));
-    assertThatThrownBy(() -> service.createReport(date)).isInstanceOf(ReportAmounts.LimitExceeded.class);
+    assertThat(service.createReport(date).accounts().get(0).subledgerBalance()).isEqualByComparingTo("3000000000");
   }
 
   @Test
-  void minorUnitOreStopsSubledgerComparisonBeforeLegacyReport() {
+  void supplierOreIsReconciledExactlyAgainstTheLedger() {
+    SupplierInvoice invoice = new SupplierInvoice();
+    ReflectionTestUtils.setField(invoice, "id", 2L);
+    PayablesAgingInvoice row = mock(PayablesAgingInvoice.class);
+    when(row.invoiceId()).thenReturn(2L);
+    when(row.remainingAmountMinor()).thenReturn(12_550L);
+    when(payables.createAgingReport(any())).thenReturn(new PayablesAgingReport(date, 1, 125, 125, 0, 0, 0, 0, List.of(), List.of(row)));
+    JournalEntry entry = JournalEntry.ofMinor(null, null, invoice, new Account("2440", "Payables"), "L-1", 0L, 12_550L, "test", date);
+    when(journal.findAll()).thenReturn(List.of(entry));
+    var account = service.createReport(date).accounts().get(1);
+    assertThat(account.status()).isEqualTo("MATCHED");
+    assertThat(account.ledgerBalance()).isEqualByComparingTo("125.50");
+    assertThat(account.difference()).isZero();
+  }
+
+  @Test
+  void oreDifferenceIsReportedInsteadOfStopping() {
+    expectedCustomers(row(1, 125));
     JournalEntry entry = customerEntry(1, 125, 0, date);
     ReflectionTestUtils.setField(entry, "debitMinor", 12_550L);
     when(journal.findAll()).thenReturn(List.of(entry));
-
-    assertThatThrownBy(() -> service.createReport(date))
-        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    var account = service.createReport(date).accounts().get(0);
+    assertThat(account.status()).isEqualTo("REVIEW_REQUIRED");
+    assertThat(account.difference()).isEqualByComparingTo("0.50");
   }
 
   @Test

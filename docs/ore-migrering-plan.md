@@ -22,7 +22,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart pa branch `feat/ore-steg2-journalkarna`. En verifikation med oren sparas, balanseras och lases efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Klart pa branch `feat/ore-steg3-skrivfloden` for alla floden i `AccountingService`. Bankimporten och SIE-importen tar fortfarande hela kronor; de foljer med steg 4. Konto 3740 och avrundningsregeln for momsdeklarationen ska bekraftas av redovisningskonsult. |
-| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat pa branch `feat/ore-steg4-kostnader`: kostnader (kvitton) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, leverantorsfakturor och -betalningar, kortkop, produkter, bank- och SIE-import. Samma monster per dokument, se nedan. |
+| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`) och leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, kortkop, produkter, bank- och SIE-import samt bankavstamningen. Samma monster per dokument, se nedan. |
 | 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | Checklistan nedan ar skriven. Kan inte klarmarkeras forran steg 4 ar klart och sju dygn har gatt i produktion; `readyForAuthoritativeCutover` ar `false` tills dess. |
 
 ## Regler som maste galla i alla steg
@@ -346,6 +346,61 @@ den matchar mot alla andra dokument.
   (`expense-numeric-v1`), kostnaden 98,72 + 24,68 kr med kvitto sparades via
   formularet och visas som 123,40 SEK; verifikatet K-1 har exakta oren.
 
+## Steg 4: leverantorsfakturor och leverantorsbetalningar
+
+Branch `feat/ore-steg4-leverantorer`.
+
+- `supplier_invoices` (total, moms, netto, betalt) och
+  `supplier_invoice_payments.amount` blir `numeric(19,2)` (nyckel
+  `supplier-numeric-v1`). Samma skydd som for kostnader: migreringen stoppar
+  hellre an avrundar, och tabellerna anvander `guard_decimal_money_integrity`.
+- Leverantorsfaktura och betalning tar kronor med hogst tva decimaler i API och
+  formular (`1250,50`, `100,25`); tre decimaler ger 400, avrundas aldrig.
+  Netto ar exakt total minus moms i oren.
+- Leverantorsreskontrans aldersanalys, CSV-exporten, periodlasningens och
+  bokslutspaketets leverantorsskulder samt reskontrakontrollen 1510/2440
+  raknar i oren och visar exakta belopp. De stoppar inte langre pa oren och
+  har ingen grans vid 2 147 483 647 kr.
+- Om en sparad oreskugga och kronbeloppet pa en leverantorsfaktura inte
+  stammer stoppas visning och bokforing med 409 i stallet for att ena vardet
+  valjs.
+- Betalningshistorikens text: hela kronor skrivs som forut (`100 SEK`), oren
+  exakt (`100.25 SEK`), sa aldre kvitton och fingeravtryck stammer.
+
+### Buggar som hittades och rattades pa vagen
+
+- **CORS saknade PATCH.** Alla statusandringar (registrera betalning pa
+  leverantorsfaktura m.m.) ar `PATCH`. Nar frontend och API ligger pa olika
+  origin blockerade webblasaren anropet, sa betalningen sparades aldrig.
+  `PATCH` ar nu tillaten; databastest kontrollerar preflight.
+- **Grundboken kunde skickas som trasig JSON.** `GET /journal-entries`
+  anvande en "fetch graph", som gor alla lankar utanfor grafen lata. Med en
+  bokford kostnad avbrots svaret mitt i JSON (status 200). Nu anvands en "load
+  graph"; databastest laser hela listan over HTTP med kostnad och
+  leverantorsfaktura.
+- **"SEK SEK" i granssnittet.** `formatKronor` lagger sjalv till "SEK";
+  dubbla enheter togs bort.
+
+### Kvar som blockerar periodlasning med oren
+
+Bankavstamningen (`BankReconciliationService`, `BankJournalMatchService`)
+raknar fortfarande i hela kronor och stoppar med 422 sa fort 1930 har en
+rorelse med oren. Eftersom kostnader och leverantorsbetalningar nu bokfors
+med oren mot 1930 maste bankavstamningen goras om till oren innan
+periodlasning fungerar med riktiga data. Det ar nasta steg.
+
+### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
+
+- 672 enhetstester och 357 databastester (Postgres 16) grona. Nytt:
+  leverantorsfaktura 1 250,50 (moms 250,10) betalas med 100,25; databasen har
+  `numeric(19,2)`, 2440 krediteras 1 250,50, 1930 100,25; aldersanalysen visar
+  1 150,25 kvar och reskontrakontrollen 2440 ar MATCHED; databasvakten nekar
+  en oreskugga som inte stammer; tre decimaler nekas.
+- Alla frontendkontroller och JS-tester grona (`parseOreInput` testad).
+- End-to-end i webblasaren: leverantorsfaktura 1 250,50 skapades via
+  formularet, delbetalning 100,25 registrerades, kortet visar 1 150,25 SEK
+  kvar och meddelandet "Delbetalning pa 100,25 SEK".
+
 ## Steg 5: overgang (checklista)
 
 `MoneyMigrationVerifier` satter `readyForAuthoritativeCutover=true` forst nar
@@ -360,7 +415,7 @@ alla tre villkoren nedan ar uppfyllda. Status syns i penningkontrollens
    revisionsloggen och deklarationens rutor.
 2. **Sju dygn i foljd med felfria fullkontroller** (UTC-dygn, `issue_count=0`)
    i produktion, alla efter den senaste schemaandringen
-   (`expense-numeric-v1` och kommande nycklar). Kontrollen kors vid uppstart
+   (`expense-numeric-v1`, `supplier-numeric-v1` och kommande nycklar). Kontrollen kors vid uppstart
    och nattligen; ett enda blockerat korning nollstaller raknaren.
 3. **Restore-repetition.** Kor `scripts/backup-restore-verify.mjs` mot en
    farsk produktionskopia enligt [backup och restore](backup-restore-runbook.md).

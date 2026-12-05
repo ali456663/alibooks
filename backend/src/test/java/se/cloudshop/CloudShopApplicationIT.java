@@ -1641,6 +1641,53 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void supplierInvoiceWithOreIsStoredPaidAndReconciledExactlyInTheDatabase() throws Exception {
+    Supplier supplier = suppliers.save(new Supplier("Ore supplier", "ore@example.invalid", "", "", ""));
+    SupplierInvoice invoice = supplierController.createSupplierInvoice(authorization, new CreateSupplierInvoiceRequest(
+        supplier.getId(), LocalDate.now(), LocalDate.now().plusDays(30), "Ore invoice", "ORE-1",
+        new BigDecimal("1250.50"), new BigDecimal("250.10"), "5420", false, "", "", ""));
+    supplierController.updateSupplierInvoiceStatus(authorization, invoice.getId(),
+        new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.now(), new BigDecimal("100.25"), "BANK-ORE"));
+
+    var stored = jdbc.queryForMap("SELECT total_amount, vat_amount, net_amount, paid_amount, total_amount_minor, "
+        + "paid_amount_minor, status FROM supplier_invoices WHERE id = ?", invoice.getId());
+    assertThat((BigDecimal) stored.get("total_amount")).isEqualByComparingTo("1250.50");
+    assertThat((BigDecimal) stored.get("net_amount")).isEqualByComparingTo("1000.40");
+    assertThat((BigDecimal) stored.get("paid_amount")).isEqualByComparingTo("100.25");
+    assertThat(((Number) stored.get("paid_amount_minor")).longValue()).isEqualTo(10_025L);
+    assertThat(stored.get("status")).isEqualTo("partial");
+    assertThat(jdbc.queryForObject("SELECT amount FROM supplier_invoice_payments WHERE supplier_invoice_id = ?",
+        BigDecimal.class, invoice.getId())).isEqualByComparingTo("100.25");
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'supplier_invoice_payments' "
+        + "AND column_name = 'amount'", String.class)).isEqualTo("numeric:19:2");
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE supplier_invoice_id = ? "
+        + "AND account_number = '2440' AND credit_minor > 0", Long.class, invoice.getId())).isEqualTo(125_050L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE supplier_invoice_id = ? "
+        + "AND account_number = '2641'", Long.class, invoice.getId())).isEqualTo(25_010L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE supplier_invoice_id = ? "
+        + "AND account_number = '1930'", Long.class, invoice.getId())).isEqualTo(10_025L);
+
+    var headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var aging = new ObjectMapper().readTree(http.exchange("/payables/aging?asOf=" + LocalDate.now(),
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody());
+    assertThat(aging.path("totalOutstanding").decimalValue()).isEqualByComparingTo("1150.25");
+    assertThat(aging.path("invoices").get(0).path("remainingAmount").decimalValue()).isEqualByComparingTo("1150.25");
+    var payables = subledgerControl().path("accounts").get(1);
+    assertThat(payables.path("accountNumber").asText()).isEqualTo("2440");
+    assertThat(payables.path("status").asText()).isEqualTo("MATCHED");
+    assertThat(payables.path("ledgerBalance").decimalValue()).isEqualByComparingTo("1150.25");
+
+    // The database guard refuses an ore shadow that contradicts the kronor amount, and a third decimal is refused.
+    assertThatThrownBy(() -> jdbc.update("UPDATE supplier_invoices SET paid_amount_minor = 10026 WHERE id = ?", invoice.getId()))
+        .hasMessageContaining("Invalid operational money values");
+    assertThatThrownBy(() -> supplierController.updateSupplierInvoiceStatus(authorization, invoice.getId(),
+        new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.now(), new BigDecimal("1.001"), "BANK-3D")))
+        .hasMessageContaining("at most two decimals");
+  }
+
+  @Test
   void failedExpenseBookingDoesNotLeaveExpenseOrJournalRows() {
     rejectCreditRows();
     assertThatThrownBy(() -> expenses.createExpense(authorization, new CreateExpenseRequest(
@@ -2249,7 +2296,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, LocalDate.now()).getId();
     afterUncommittedWrite(() -> paySupplier(id, 50, "first"), () -> paySupplier(id, 75, "second"));
     SupplierInvoice saved = supplierInvoices.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(125);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("125");
     assertThat(saved.getStatus()).isEqualTo("paid");
     assertThat(saved.getPaymentHistory().lines().count()).isEqualTo(2);
     assertThat(journal.count()).isEqualTo(7);
@@ -2261,7 +2308,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, LocalDate.now()).getId();
     afterUncommittedWrite(() -> paySupplier(id, 50, "same"), () ->
         assertThatThrownBy(() -> paySupplier(id, 50, "same")).hasMessageContaining("already registered"));
-    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(journal.count()).isEqualTo(5);
     assertBalanced();
   }
@@ -2271,7 +2318,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, LocalDate.now()).getId();
     afterUncommittedWrite(() -> paySupplier(id, 100, "first"), () ->
         assertThatThrownBy(() -> paySupplier(id, 50, "second")).hasMessageContaining("remaining amount"));
-    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualTo(100);
+    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("100");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2319,7 +2366,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, yesterday).getId();
     settings.lockAccountingThroughDate(yesterday);
     paySupplier(id, 125, "today");
-    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualTo(125);
+    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("125");
     assertThat(jdbc.queryForObject("SELECT sum(credit) FROM journal_entries WHERE account_number = '1930'", Long.class)).isEqualTo(125);
     assertBalanced();
   }
@@ -2337,7 +2384,7 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"/receivables/aging", "/receivables/aging/export", "/payables/aging", "/payables/aging/export", "/supplier-invoices/export"})
+  @ValueSource(strings = {"/receivables/aging", "/receivables/aging/export", "/supplier-invoices/export"})
   void oversizedOutstandingBalancesCannotReturnSuccessfulReportOrExport(String path) throws Exception {
     for (int i = 0; i < 2; i++) {
       if (path.startsWith("/receivables")) {
@@ -2356,6 +2403,53 @@ class CloudShopApplicationIT {
     assertThat(new ObjectMapper().readTree(response.getBody()).path("code").asText()).isEqualTo("REPORT_AMOUNT_LIMIT");
     assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION)).isNull();
     assertThat(auditCount()).isEqualTo(before);
+  }
+
+  @Test
+  void journalListIsCompleteJsonWhenExpensesAndSupplierInvoicesAreBooked() throws Exception {
+    expenses.createExpense(authorization, new CreateExpenseRequest(
+        LocalDate.now(), "Json receipt", new BigDecimal("98.72"), new BigDecimal("24.68"), "5420", "1930", null));
+    Long supplierInvoiceId = supplierInvoice(125, LocalDate.now()).getId();
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange("/journal-entries", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    var rows = new ObjectMapper().readTree(response.getBody());
+    assertThat(rows.size()).isEqualTo(6);
+    assertThat(rows.findValues("expense")).anySatisfy(expense -> assertThat(expense.path("totalAmount").decimalValue())
+        .isEqualByComparingTo("123.40"));
+    assertThat(rows.findValues("supplierInvoice")).anySatisfy(invoice -> assertThat(invoice.path("id").asLong())
+        .isEqualTo(supplierInvoiceId));
+  }
+
+  @Test
+  void browserPreflightAllowsPatchStatusChanges() throws Exception {
+    // Invoice, supplier invoice and expense status changes are PATCH; without it a browser
+    // on another origin than the API cannot register a payment at all. java.net.http is used
+    // because the default test client silently drops the Origin header.
+    var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(http.getRootUri() + "/supplier-invoices/1/status"))
+        .method("OPTIONS", java.net.http.HttpRequest.BodyPublishers.noBody())
+        .header("Origin", "http://localhost:5157")
+        .header("Access-Control-Request-Method", "PATCH")
+        .header("Access-Control-Request-Headers", "authorization,content-type")
+        .build();
+    var response = java.net.http.HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(response.headers().firstValue("Access-Control-Allow-Methods").orElse("")).contains("PATCH");
+  }
+
+  @Test
+  void payablesAboveTheOldIntegerLimitAreReportedExactly() throws Exception {
+    supplierInvoice(1_500_000_000, LocalDate.now());
+    supplierInvoice(1_500_000_000, LocalDate.now());
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange("/payables/aging", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(new ObjectMapper().readTree(response.getBody()).path("totalOutstanding").decimalValue())
+        .isEqualByComparingTo("3000000000");
+    var csv = http.exchange("/payables/aging/export", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(csv.getBody()).contains("Totalt att betala,3000000000\n");
   }
 
   @ParameterizedTest

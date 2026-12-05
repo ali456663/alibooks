@@ -359,6 +359,10 @@ public class AccountingService {
     return amountMinor == null ? OreMath.kronorToMinor(legacyAmount) : amountMinor;
   }
 
+  private static long documentMinor(Long amountMinor, BigDecimal amount) {
+    return amountMinor == null ? OreMath.toMinor(amount) : amountMinor;
+  }
+
   public void createSupplierInvoiceEntries(SupplierInvoice supplierInvoice) {
     if (usesCashMethod()) {
       return;
@@ -398,13 +402,18 @@ public class AccountingService {
   }
 
   public void createSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate paymentDate) {
-    createSupplierInvoicePaymentEntries(supplierInvoice, paymentDate, supplierInvoice.getRemainingAmount(), "");
+    createSupplierInvoicePaymentEntriesMinor(supplierInvoice, paymentDate, supplierInvoice.getRemainingAmountMinor(), "");
   }
 
   public void createSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate paymentDate, int paidAmount, String paymentReference) {
+    createSupplierInvoicePaymentEntriesMinor(supplierInvoice, paymentDate, OreMath.kronorToMinor(paidAmount), paymentReference);
+  }
+
+  /** Books a supplier payment of {@code paidMinor} ore. */
+  public void createSupplierInvoicePaymentEntriesMinor(SupplierInvoice supplierInvoice, LocalDate paymentDate, long paidMinor, String paymentReference) {
     LocalDate voucherDate = requireExplicitAccountingDate(paymentDate, "Supplier invoice payment date is required.");
     String reference = paymentReference == null ? "" : paymentReference.trim();
-    if (hasSupplierInvoicePaymentEntry(supplierInvoice, voucherDate, paidAmount, reference)) {
+    if (hasSupplierInvoicePaymentEntry(supplierInvoice, voucherDate, paidMinor, reference)) {
       return;
     }
 
@@ -414,15 +423,14 @@ public class AccountingService {
 
     requireUnlockedAccountingDate(voucherDate);
 
-    if (paidAmount <= 0) {
+    if (paidMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice payment amount must be greater than zero.");
     }
 
-    if (paidAmount > supplierInvoice.getRemainingAmount()) {
+    if (paidMinor > supplierInvoice.getRemainingAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice payment amount cannot be greater than remaining amount.");
     }
 
-    long paidMinor = OreMath.kronorToMinor(paidAmount);
     if (usesCashMethod()) {
       createCashMethodSupplierInvoicePaymentEntries(supplierInvoice, voucherDate, paidMinor, reference);
       return;
@@ -445,12 +453,11 @@ public class AccountingService {
         .anyMatch(entry -> "supplier_invoice".equals(entry.getSourceType()));
   }
 
-  private boolean hasSupplierInvoicePaymentEntry(SupplierInvoice supplierInvoice, LocalDate voucherDate, int paidAmount, String reference) {
+  private boolean hasSupplierInvoicePaymentEntry(SupplierInvoice supplierInvoice, LocalDate voucherDate, long paidAmountMinor, String reference) {
     if (reference.isBlank()) {
       return false;
     }
 
-    long paidAmountMinor = Math.multiplyExact((long) paidAmount, 100L);
     return journalEntryRepository.findBySupplierInvoice(supplierInvoice).stream()
         .anyMatch(entry -> "supplier_invoice_payment".equals(entry.getSourceType())
             && voucherDate.equals(entry.getVoucherDate())
@@ -2042,8 +2049,8 @@ public class AccountingService {
     ));
     items.add(new AccountantPackageItem(
         "Leverantorsreskontra",
-        payablesReport.totalOutstanding() > 0 ? "warning" : "ok",
-        payablesReport.invoiceCount() + " oppna leverantorsfakturor, " + payablesReport.totalOutstanding() + " SEK att betala och " + payablesReport.overdueOutstanding() + " SEK forfallet.",
+        payablesReport.totalOutstanding().signum() > 0 ? "warning" : "ok",
+        payablesReport.invoiceCount() + " oppna leverantorsfakturor, " + se.cloudshop.money.ReportMoney.text(payablesReport.totalOutstanding()) + " SEK att betala och " + se.cloudshop.money.ReportMoney.text(payablesReport.overdueOutstanding()) + " SEK forfallet.",
         "/payables/aging/export"
     ));
     items.add(new AccountantPackageItem(

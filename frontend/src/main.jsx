@@ -5,7 +5,7 @@ import AnimatedGlowingSearchBar from "./components/ui/AnimatedGlowingSearchBar.j
 import HeroErrorBoundary from "./components/ui/hero-error-boundary.jsx";
 import { readReportResponse } from "./lib/report-response.js";
 import { formatMinorAmount } from "./lib/minor-money.js";
-import { addMoney, formatKronor, normalizeJournalEntries, toMinor } from "./lib/journal-money.js";
+import { addMoney, formatKronor, normalizeJournalEntries, parseOreInput, toMinor } from "./lib/journal-money.js";
 import SubledgerControl from "./components/ui/SubledgerControl.jsx";
 import BankJournalLink from "./components/ui/BankJournalLink.jsx";
 import { parseWholeSekInput, verifiedSieLines } from "./lib/import-money.js";
@@ -3797,16 +3797,17 @@ function App() {
     return language === "sv" ? "Obetald" : "Unpaid";
   }
 
+  // Supplier amounts hold ore; differences are taken in ore so 1250.50 - 100.25 stays 1150.25.
   function supplierInvoiceNetAmount(invoice) {
-    return Math.max(0, Number(invoice.totalAmount || 0) - Number(invoice.vatAmount || 0));
+    return Math.max(0, toMinor(invoice.totalAmount || 0) - toMinor(invoice.vatAmount || 0)) / 100;
   }
 
   function supplierInvoicePaidAmount(invoice) {
-    return Math.max(0, Number(invoice.paidAmount || 0));
+    return Math.max(0, toMinor(invoice.paidAmount || 0)) / 100;
   }
 
   function supplierInvoiceRemainingAmount(invoice) {
-    return Math.max(Number(invoice.totalAmount || 0) - supplierInvoicePaidAmount(invoice), 0);
+    return Math.max(toMinor(invoice.totalAmount || 0) - toMinor(supplierInvoicePaidAmount(invoice)), 0) / 100;
   }
 
   function supplierInvoiceIsOpenPayable(invoice) {
@@ -3882,8 +3883,10 @@ function App() {
     setError("");
 
     const supplier = suppliers.find((item) => String(item.id) === String(supplierInvoiceSupplierId));
-    const totalAmount = parseWholeSekInput(supplierInvoiceTotalAmount);
-    const vatAmount = parseWholeSekInput(supplierInvoiceVatAmount);
+    const totalMinor = parseOreInput(supplierInvoiceTotalAmount);
+    const vatMinor = parseOreInput(supplierInvoiceVatAmount);
+    const totalAmount = totalMinor === null ? null : totalMinor / 100;
+    const vatAmount = vatMinor === null ? null : vatMinor / 100;
 
     if (!supplier) {
       setSupplierMessage(language === "sv" ? "Valj leverantor." : "Choose supplier.");
@@ -3905,8 +3908,10 @@ function App() {
       return;
     }
 
-    if (totalAmount === null || vatAmount === null || totalAmount <= 0 || vatAmount < 0 || vatAmount > totalAmount) {
-      setSupplierMessage(language === "sv" ? "Kontrollera totalbelopp och moms." : "Check total amount and VAT.");
+    if (totalMinor === null || vatMinor === null || totalMinor <= 0 || vatMinor < 0 || vatMinor > totalMinor) {
+      setSupplierMessage(language === "sv"
+        ? "Kontrollera totalbelopp och moms (kronor med hogst tva decimaler, moms hogst totalbeloppet)."
+        : "Check total amount and VAT (SEK with at most two decimals, VAT at most the total).");
       return;
     }
 
@@ -4006,7 +4011,9 @@ function App() {
     const paymentInput = paidAmountOverride !== null && paidAmountOverride !== undefined
       ? paidAmountOverride
       : supplierPaymentAmounts[invoiceId] || remainingAmount;
-    const paidAmount = status === "paid" ? parseWholeSekInput(paymentInput) : 0;
+    const paidMinor = status === "paid" ? parseOreInput(paymentInput) : 0;
+    const paidAmount = paidMinor === null ? null : paidMinor / 100;
+    const remainingMinor = toMinor(remainingAmount);
     const paymentReference = paymentReferenceOverride || supplierPaymentReferences[invoiceId] || "";
 
     if (status !== "paid" && currentInvoice && (["paid", "partial", "booked"].includes(currentInvoice.status) || supplierInvoicePaidAmount(currentInvoice) > 0)) {
@@ -4016,17 +4023,17 @@ function App() {
       return;
     }
 
-    if (status === "paid" && paidAmount === null) {
-      setSupplierMessage(language === "sv" ? "Betalbelopp maste anges i hela kronor tills ore-stod ar klart." : "Payment amount must be entered in whole SEK until minor-unit support is complete.");
+    if (status === "paid" && paidMinor === null) {
+      setSupplierMessage(language === "sv" ? "Ange betalbeloppet i kronor med hogst tva decimaler." : "Enter the payment amount in SEK with at most two decimals.");
       return;
     }
 
-    if (status === "paid" && paidAmount <= 0) {
+    if (status === "paid" && paidMinor <= 0) {
       setSupplierMessage(language === "sv" ? "Skriv ett betalbelopp som ar storre an 0." : "Enter a payment amount greater than 0.");
       return;
     }
 
-    if (status === "paid" && paidAmount > remainingAmount) {
+    if (status === "paid" && paidMinor > remainingMinor) {
       setSupplierMessage(language === "sv" ? "Betalbeloppet kan inte vara storre an kvar att betala." : "Payment amount cannot be greater than remaining amount.");
       return;
     }
@@ -4066,8 +4073,8 @@ function App() {
             ? `Leverantorsfakturan ar fullbetald och bokford mot ${supplierPaymentBookingText}.`
             : `Supplier invoice is fully paid and booked against ${supplierPaymentBookingText}.`)
           : (language === "sv"
-            ? `Delbetalning pa ${paidAmount} SEK bokfordes mot ${supplierPaymentBookingText}.`
-            : `Partial payment of ${paidAmount} SEK booked against ${supplierPaymentBookingText}.`));
+            ? `Delbetalning pa ${formatKronor(paidAmount, language)} bokfordes mot ${supplierPaymentBookingText}.`
+            : `Partial payment of ${formatKronor(paidAmount, language)} booked against ${supplierPaymentBookingText}.`));
       } else if (status === "booked") {
         setSupplierMessage(settings?.accountingMethod === "CASH_METHOD"
           ? (language === "sv"
@@ -4082,7 +4089,7 @@ function App() {
       invoice.id === invoiceId
         ? status === "paid"
           ? (() => {
-            const nextPaidAmount = Math.min(Number(invoice.totalAmount || 0), supplierInvoicePaidAmount(invoice) + paidAmount);
+            const nextPaidAmount = Math.min(toMinor(invoice.totalAmount || 0), toMinor(supplierInvoicePaidAmount(invoice)) + paidMinor) / 100;
             const paymentDate = dateInputString(new Date());
             const historyLine = `${paymentDate} - ${paidAmount} SEK${paymentReference ? ` - ${paymentReference}` : ""}`;
             return {
@@ -4090,7 +4097,7 @@ function App() {
               paidAmount: nextPaidAmount,
               paymentReference,
               paymentHistory: invoice.paymentHistory ? `${invoice.paymentHistory}\n${historyLine}` : historyLine,
-              status: nextPaidAmount >= Number(invoice.totalAmount || 0) ? "paid" : "partial",
+              status: toMinor(nextPaidAmount) >= toMinor(invoice.totalAmount || 0) ? "paid" : "partial",
               paidAt: paymentDate,
               updatedAt: new Date().toISOString()
             };
@@ -4105,7 +4112,7 @@ function App() {
     if (status === "paid") {
       setSupplierPaymentAmounts((current) => ({ ...current, [invoiceId]: "" }));
       setSupplierPaymentReferences((current) => ({ ...current, [invoiceId]: "" }));
-      setSupplierMessage(language === "sv" ? `Betalning pa ${paidAmount} SEK registrerades.` : `Payment of ${paidAmount} SEK registered.`);
+      setSupplierMessage(language === "sv" ? `Betalning pa ${formatKronor(paidAmount, language)} registrerades.` : `Payment of ${formatKronor(paidAmount, language)} registered.`);
     }
   }
 
@@ -9393,7 +9400,7 @@ function App() {
     <section class="summary">
       <div><span>${language === "sv" ? "Resultat" : "Result"}</span><strong>${annualCloseResult} SEK</strong></div>
       <div><span>${language === "sv" ? "Moms" : "VAT"}</span><strong>${annualCloseVatToPay} SEK</strong></div>
-      <div><span>${language === "sv" ? "Leverantorsskulder" : "Payables"}</span><strong>${annualClosePayables} SEK</strong></div>
+      <div><span>${language === "sv" ? "Leverantorsskulder" : "Payables"}</span><strong>${formatKronor(annualClosePayables, language)}</strong></div>
       <div><span>${language === "sv" ? "Datahalsa" : "Data quality"}</span><strong>${dataQualityScore}%</strong></div>
       <div><span>${language === "sv" ? "Arkiv" : "Archive"}</span><strong>${legalArchiveReadyCount}/${legalArchiveItems.length}</strong></div>
     </section>
@@ -15249,8 +15256,8 @@ function App() {
 
     if (normalizedQuestion.includes("leverantorsreskontra") || normalizedQuestion.includes("leverantor skuld") || normalizedQuestion.includes("leverantorsskuld") || normalizedQuestion.includes("inkopsskuld") || normalizedQuestion.includes("leverantorsfaktura") || normalizedQuestion.includes("inkopsfaktura") || normalizedQuestion.includes("att betala") || normalizedQuestion.includes("payable") || normalizedQuestion.includes("supplier invoice") || normalizedQuestion.includes("purchase invoice")) {
       return createAnswer(language === "sv"
-        ? `${answerIntro} Ga till Leverantorsreskontra. Dar ser du inkopsskulder, forfallna leverantorsfakturor, fakturor som saknar referens/OCR och vilka som ar redo att bokforas som kostnad. Just nu finns ${supplierPayablesTotal} SEK att betala, ${payablesOverdueRows.length} forfallna och ${supplierInvoicesToBook.length} redo att bokfora.`
-        : `${answerIntro} Go to Payables center. It shows purchase payables, overdue supplier invoices, invoices missing reference/OCR and which are ready to book as expenses. Current payables are ${supplierPayablesTotal} SEK, with ${payablesOverdueRows.length} overdue and ${supplierInvoicesToBook.length} ready to book.`, "payablesCenter");
+        ? `${answerIntro} Ga till Leverantorsreskontra. Dar ser du inkopsskulder, forfallna leverantorsfakturor, fakturor som saknar referens/OCR och vilka som ar redo att bokforas som kostnad. Just nu finns ${formatKronor(supplierPayablesTotal, language)} att betala, ${payablesOverdueRows.length} forfallna och ${supplierInvoicesToBook.length} redo att bokfora.`
+        : `${answerIntro} Go to Payables center. It shows purchase payables, overdue supplier invoices, invoices missing reference/OCR and which are ready to book as expenses. Current payables are ${formatKronor(supplierPayablesTotal, language)}, with ${payablesOverdueRows.length} overdue and ${supplierInvoicesToBook.length} ready to book.`, "payablesCenter");
     }
 
     if (normalizedQuestion.includes("bokslutscenter") || normalizedQuestion.includes("bokslut") || normalizedQuestion.includes("stanga manad") || normalizedQuestion.includes("stanga period") || normalizedQuestion.includes("manadsstangning") || normalizedQuestion.includes("period redo") || normalizedQuestion.includes("closing center") || normalizedQuestion.includes("month close") || normalizedQuestion.includes("period ready")) {
@@ -15273,8 +15280,8 @@ function App() {
 
     if (normalizedQuestion.includes("leverantor") || normalizedQuestion.includes("leverantör") || normalizedQuestion.includes("supplier") || normalizedQuestion.includes("inkop") || normalizedQuestion.includes("inköp") || normalizedQuestion.includes("purchase")) {
       return createAnswer(language === "sv"
-        ? `${answerIntro} For leverantorer och inkop: ga till Leverantorer, spara leverantoren och registrera leverantorsfakturan med forfallodatum, totalbelopp, moms och kategori. AliBooks bokfor fakturan mot kostnad, 2641 och 2440. Nar fakturan betalas markerar du den som betald, da bokas 2440 mot 1930. Du har ${supplierInvoices.length} leverantorsfakturor, ${openSupplierInvoices.length} obetalda och ${supplierPayablesTotal} SEK att bevaka.`
-        : `${answerIntro} For suppliers and purchases: go to Suppliers, save the supplier and register the supplier invoice with due date, total amount, VAT and category. AliBooks books the invoice against expense, 2641 and 2440. When it is paid, mark it as paid to book 2440 against 1930. You have ${supplierInvoices.length} supplier invoices, ${openSupplierInvoices.length} unpaid and ${supplierPayablesTotal} SEK to monitor.`, "suppliers");
+        ? `${answerIntro} For leverantorer och inkop: ga till Leverantorer, spara leverantoren och registrera leverantorsfakturan med forfallodatum, totalbelopp, moms och kategori. AliBooks bokfor fakturan mot kostnad, 2641 och 2440. Nar fakturan betalas markerar du den som betald, da bokas 2440 mot 1930. Du har ${supplierInvoices.length} leverantorsfakturor, ${openSupplierInvoices.length} obetalda och ${formatKronor(supplierPayablesTotal, language)} att bevaka.`
+        : `${answerIntro} For suppliers and purchases: go to Suppliers, save the supplier and register the supplier invoice with due date, total amount, VAT and category. AliBooks books the invoice against expense, 2641 and 2440. When it is paid, mark it as paid to book 2440 against 1930. You have ${supplierInvoices.length} supplier invoices, ${openSupplierInvoices.length} unpaid and ${formatKronor(supplierPayablesTotal, language)} to monitor.`, "suppliers");
     }
 
     if (normalizedQuestion.includes("anlaggning") || normalizedQuestion.includes("anläggning") || normalizedQuestion.includes("avskriv") || normalizedQuestion.includes("inventarie") || normalizedQuestion.includes("fixed asset") || normalizedQuestion.includes("depreciation")) {
@@ -16429,10 +16436,10 @@ function App() {
   const overdueSupplierInvoices = openSupplierInvoices.filter((invoice) => invoice.dueDate && invoice.dueDate < todayInput);
   const supplierInvoicesToBook = supplierInvoices.filter((invoice) => ["paid", "prepared"].includes(invoice.status));
   const bookedSupplierInvoices = supplierInvoices.filter((invoice) => invoice.status === "booked");
-  const supplierPayablesTotal = openSupplierInvoices.reduce((sum, invoice) => sum + supplierInvoiceRemainingAmount(invoice), 0);
-  const supplierOverdueTotal = overdueSupplierInvoices.reduce((sum, invoice) => sum + supplierInvoiceRemainingAmount(invoice), 0);
-  const supplierVatTotal = supplierInvoices.reduce((sum, invoice) => sum + (invoice.vatAmount || 0), 0);
-  const supplierExpenseTotal = supplierInvoices.reduce((sum, invoice) => sum + (invoice.netAmount || supplierInvoiceNetAmount(invoice)), 0);
+  const supplierPayablesTotal = addMoney(...openSupplierInvoices.map(supplierInvoiceRemainingAmount));
+  const supplierOverdueTotal = addMoney(...overdueSupplierInvoices.map(supplierInvoiceRemainingAmount));
+  const supplierVatTotal = addMoney(...supplierInvoices.map((invoice) => invoice.vatAmount || 0));
+  const supplierExpenseTotal = addMoney(...supplierInvoices.map((invoice) => invoice.netAmount ?? supplierInvoiceNetAmount(invoice)));
   const payablesRows = supplierInvoices
     .filter(supplierInvoiceIsOpenPayable)
     .map((invoice) => {
@@ -16517,7 +16524,7 @@ function App() {
   ].map((bucket) => ({
     ...bucket,
     count: bucket.rows.length,
-    total: bucket.rows.reduce((sum, row) => sum + row.remainingAmount, 0)
+    total: addMoney(...bucket.rows.map((row) => row.remainingAmount))
   }));
   const payablesSupplierRows = suppliers
     .map((supplier) => {
@@ -16529,7 +16536,7 @@ function App() {
         paymentInfo: supplier.paymentInfo || "",
         count: rows.length,
         overdueCount: rows.filter((row) => row.status === "critical").length,
-        total: rows.reduce((sum, row) => sum + row.remainingAmount, 0)
+        total: addMoney(...rows.map((row) => row.remainingAmount))
       };
     })
     .filter((row) => row.total > 0)
@@ -16856,7 +16863,7 @@ function App() {
     const invoiceDate = invoice.invoiceDate || String(invoice.createdAt || "").slice(0, 10);
     return (!invoiceDate || invoiceDate <= annualCloseRange.to) && supplierInvoiceIsOpenPayable(invoice);
   });
-  const annualClosePayables = annualCloseSupplierInvoices.reduce((sum, invoice) => sum + supplierInvoiceRemainingAmount(invoice), 0);
+  const annualClosePayables = addMoney(...annualCloseSupplierInvoices.map(supplierInvoiceRemainingAmount));
   const annualClosePayrollDrafts = payrollDrafts.filter((draft) => String(draft.period || "").startsWith(`${annualCloseYear}-`));
   const annualClosePayrollTotals = annualClosePayrollDrafts.reduce((totals, draft) => {
     const calculation = payrollDraftCalculation(draft);
@@ -19399,7 +19406,7 @@ function App() {
       title: language === "sv" ? "Leverantorsreskontra" : "Supplier payables",
       detail: annualClosePayables === 0
         ? (language === "sv" ? "Inga oppna leverantorsskulder vid arsslut." : "No open supplier payables at year-end.")
-        : `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${annualClosePayables} SEK ${language === "sv" ? "att stamma av" : "to reconcile"}`,
+        : `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${formatKronor(annualClosePayables, language)} ${language === "sv" ? "att stamma av" : "to reconcile"}`,
       exportLabel: language === "sv" ? "Leverantorsreskontra CSV" : "Supplier payables CSV",
       action: () => setActiveView("payablesCenter")
     },
@@ -19508,7 +19515,7 @@ function App() {
     annualClosePayables > 0 && {
       key: "payables",
       title: language === "sv" ? "Vilka leverantorsskulder ska stamma mot obetalda fakturor?" : "Which payables should reconcile to unpaid supplier invoices?",
-      detail: `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${annualClosePayables} SEK ${language === "sv" ? "att betala" : "to pay"}.`
+      detail: `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${formatKronor(annualClosePayables, language)} ${language === "sv" ? "att betala" : "to pay"}.`
     },
     !backupValidation && {
       key: "backup",
@@ -19869,7 +19876,7 @@ function App() {
       detail: language === "sv"
         ? "Det finns inkop som borde betalas eller markeras som hanterade."
         : "There are purchases that should be paid or marked as handled.",
-      meta: `${supplierOverdueTotal} SEK`,
+      meta: `${formatKronor(supplierOverdueTotal, language)}`,
       actionLabel: language === "sv" ? "Oppna leverantorer" : "Open suppliers",
       action: () => setActiveView("suppliers")
     },
@@ -20078,7 +20085,7 @@ function App() {
         : supplierPayablesTotal > 0
           ? (language === "sv" ? "Att betala" : "To pay")
           : (language === "sv" ? "Klart" : "Clear"),
-      amountLabel: `${supplierPayablesTotal} SEK`,
+      amountLabel: `${formatKronor(supplierPayablesTotal, language)}`,
       detail: `${openSupplierInvoices.length} ${language === "sv" ? "oppna inkop" : "open purchases"}, ${supplierInvoicesToBook.length} ${language === "sv" ? "redo att bokfora" : "ready to book"}`,
       recommendation: overdueSupplierInvoices.length > 0
         ? (language === "sv" ? "Betala eller stang forfallna leverantorsfakturor." : "Pay or close overdue supplier invoices.")
@@ -25175,7 +25182,7 @@ function App() {
       title: language === "sv" ? "Leverantorsreskontra" : "Payables",
       status: payablesOverdueRows.length > 0 ? "warning" : "good",
       priority: payablesOverdueRows.length > 0 ? 2 : 5,
-      detail: `${supplierPayablesTotal} SEK ${language === "sv" ? "att betala" : "to pay"}, ${payablesOverdueRows.length} ${language === "sv" ? "forfallna" : "overdue"}`,
+      detail: `${formatKronor(supplierPayablesTotal, language)} ${language === "sv" ? "att betala" : "to pay"}, ${payablesOverdueRows.length} ${language === "sv" ? "forfallna" : "overdue"}`,
       recommendation: payablesOverdueRows.length > 0
         ? (language === "sv" ? "Kontrollera forfallna leverantorsfakturor mot kassan." : "Check overdue supplier invoices against cashflow.")
         : (language === "sv" ? "Betalningsplanen ser stabil ut." : "The payment plan looks stable."),
@@ -26577,7 +26584,7 @@ function App() {
       status: "critical",
       priorityLabel: "P1",
       title: row.supplierName || (language === "sv" ? "Leverantorsfaktura" : "Supplier invoice"),
-      detail: `${row.dueDate || "-"} - ${row.remainingAmount || row.totalAmount || 0} SEK${row.reference ? ` - ${row.reference}` : ""}`,
+      detail: `${row.dueDate || "-"} - ${formatKronor(row.remainingAmount || row.totalAmount || 0, language)}${row.reference ? ` - ${row.reference}` : ""}`,
       actionLabel: language === "sv" ? "Betala/kontrollera" : "Pay/review",
       action: () => setActiveView("payablesCenter")
     }))
@@ -28324,15 +28331,15 @@ function App() {
                     </article>
                     <article className={(backendPeriodCloseCheck.payablesTotalOutstanding || 0) === 0 ? "balanced-summary" : "warning-summary"}>
                       <span>{language === "sv" ? "Leverantorsskulder" : "Payables"}</span>
-                      <strong>{backendPeriodCloseCheck.payablesTotalOutstanding || 0} SEK</strong>
+                      <strong>{formatKronor(backendPeriodCloseCheck.payablesTotalOutstanding || 0, language)}</strong>
                     </article>
                     <article className={(backendPeriodCloseCheck.payablesOverdueOutstanding || 0) === 0 ? "balanced-summary" : "unbalanced-summary"}>
                       <span>{language === "sv" ? "Forfallna leverantorsskulder" : "Overdue payables"}</span>
-                      <strong>{backendPeriodCloseCheck.payablesOverdueOutstanding || 0} SEK</strong>
+                      <strong>{formatKronor(backendPeriodCloseCheck.payablesOverdueOutstanding || 0, language)}</strong>
                     </article>
                     <article className={(backendPeriodCloseCheck.payablesDueSoonOutstanding || 0) === 0 ? "balanced-summary" : "warning-summary"}>
                       <span>{language === "sv" ? "Leverantor snart" : "Supplier due soon"}</span>
-                      <strong>{backendPeriodCloseCheck.payablesDueSoonOutstanding || 0} SEK</strong>
+                      <strong>{formatKronor(backendPeriodCloseCheck.payablesDueSoonOutstanding || 0, language)}</strong>
                     </article>
                     <article className={(backendPeriodCloseCheck.lateBookedVoucherCount || 0) === 0 ? "balanced-summary" : "warning-summary"}>
                       <span>{language === "sv" ? "Sen bokforing" : "Late bookkeeping"}</span>
@@ -29723,7 +29730,7 @@ function App() {
             <div className="daily-routine-hero">
               <article className={payablesOverdueRows.length > 0 ? "daily-routine-main-card critical" : supplierPayablesTotal > 0 ? "daily-routine-main-card warning" : "daily-routine-main-card good"}>
                 <span>{language === "sv" ? "Vad ska betalas?" : "What must be paid?"}</span>
-                <strong>{supplierPayablesTotal} SEK</strong>
+                <strong>{formatKronor(supplierPayablesTotal, language)}</strong>
                 <p>
                   {language === "sv"
                     ? `${payablesRows.length} oppna leverantorsfakturor, ${payablesOverdueRows.length} forfallna och ${supplierInvoicesToBook.length} redo att bokfora.`
@@ -29744,7 +29751,7 @@ function App() {
             <div className="daily-routine-kpi-grid">
               <article>
                 <span>{language === "sv" ? "Att betala" : "To pay"}</span>
-                <strong>{supplierPayablesTotal} SEK</strong>
+                <strong>{formatKronor(supplierPayablesTotal, language)}</strong>
               </article>
               <article className={payablesOverdueRows.length === 0 ? "balanced-summary" : "unbalanced-summary"}>
                 <span>{language === "sv" ? "Forfallna" : "Overdue"}</span>
@@ -29760,7 +29767,7 @@ function App() {
               </article>
               <article>
                 <span>{language === "sv" ? "Ingaende moms" : "Input VAT"}</span>
-                <strong>{supplierVatTotal} SEK</strong>
+                <strong>{formatKronor(supplierVatTotal, language)}</strong>
               </article>
               <article className={supplierInvoicesToBook.length === 0 ? "balanced-summary" : "warning-summary"}>
                 <span>{language === "sv" ? "Redo att bokfora" : "Ready to book"}</span>
@@ -29797,7 +29804,7 @@ function App() {
                         </span>
                         <span className="daily-routine-status">{row.statusLabel}</span>
                         <small>
-                          {row.remainingAmount} SEK {language === "sv" ? "kvar" : "remaining"} - {language === "sv" ? "Forfall" : "Due"} {row.dueDate || "-"}
+                          {formatKronor(row.remainingAmount, language)} {language === "sv" ? "kvar" : "remaining"} - {language === "sv" ? "Forfall" : "Due"} {row.dueDate || "-"}
                         </small>
                       </button>
                       <div className="payables-row-actions">
@@ -29819,7 +29826,7 @@ function App() {
                     {payablesNextRows.map((row) => (
                       <button type="button" key={`payable-next-${row.id}`} onClick={row.action}>
                         <strong>{row.supplierName}: {row.statusLabel}</strong>
-                        <span>{row.remainingAmount} SEK {language === "sv" ? "kvar" : "remaining"} - {row.recommendation}</span>
+                        <span>{formatKronor(row.remainingAmount, language)} {language === "sv" ? "kvar" : "remaining"} - {row.recommendation}</span>
                       </button>
                     ))}
                   </div>
@@ -31213,15 +31220,15 @@ function App() {
               </article>
               <article className={overdueSupplierInvoices.length > 0 ? "warning-summary" : ""}>
                 <span>{language === "sv" ? "Forfallna" : "Overdue"}</span>
-                <strong>{supplierOverdueTotal} SEK</strong>
+                <strong>{formatKronor(supplierOverdueTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Att betala" : "To pay"}</span>
-                <strong>{supplierPayablesTotal} SEK</strong>
+                <strong>{formatKronor(supplierPayablesTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Ingaende moms" : "Input VAT"}</span>
-                <strong>{supplierVatTotal} SEK</strong>
+                <strong>{formatKronor(supplierVatTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Redo att bokfora" : "Ready to book"}</span>
@@ -31284,11 +31291,11 @@ function App() {
                 </label>
                 <label>
                   {t.total}
-                  <input type="number" value={supplierInvoiceTotalAmount} onChange={(event) => setSupplierInvoiceTotalAmount(event.target.value)} placeholder="1250" />
+                  <input type="number" step="0.01" min="0" value={supplierInvoiceTotalAmount} onChange={(event) => setSupplierInvoiceTotalAmount(event.target.value)} placeholder="1250.00" />
                 </label>
                 <label>
                   {t.vat}
-                  <input type="number" value={supplierInvoiceVatAmount} onChange={(event) => setSupplierInvoiceVatAmount(event.target.value)} placeholder="250" />
+                  <input type="number" step="0.01" min="0" value={supplierInvoiceVatAmount} onChange={(event) => setSupplierInvoiceVatAmount(event.target.value)} placeholder="250.00" />
                 </label>
                 <label>
                   {t.category}
@@ -31387,9 +31394,9 @@ function App() {
                     </div>
                     <div className="supplier-amount-box">
                       <span>{expenseCategoryLabel(invoice.category)}</span>
-                      <strong>{invoice.totalAmount} SEK</strong>
-                      <small>{t.net}: {invoice.netAmount} SEK | {t.vat}: {invoice.vatAmount} SEK</small>
-                      <small>{language === "sv" ? "Betalt" : "Paid"}: {paidAmount} SEK | {language === "sv" ? "Kvar" : "Remaining"}: {remainingAmount} SEK</small>
+                      <strong>{formatKronor(invoice.totalAmount, language)}</strong>
+                      <small>{t.net}: {formatKronor(invoice.netAmount ?? supplierInvoiceNetAmount(invoice), language)} | {t.vat}: {formatKronor(invoice.vatAmount, language)}</small>
+                      <small>{language === "sv" ? "Betalt" : "Paid"}: {formatKronor(paidAmount, language)} | {language === "sv" ? "Kvar" : "Remaining"}: {formatKronor(remainingAmount, language)}</small>
                       {invoice.payments?.length > 0 ? (
                         <small>
                           {language === "sv" ? "Historik" : "History"}: {invoice.payments.map((payment) =>
@@ -31411,7 +31418,8 @@ function App() {
                         <>
                           <input
                             type="number"
-                            min="1"
+                            step="0.01"
+                            min="0.01"
                             max={remainingAmount}
                             value={supplierPaymentAmounts[invoice.id] ?? remainingAmount}
                             onChange={(event) => setSupplierPaymentAmounts((current) => ({ ...current, [invoice.id]: event.target.value }))}
@@ -33617,7 +33625,7 @@ function App() {
                 </article>
                 <article className={annualClosePayables === 0 ? "balanced-summary" : "warning-summary"}>
                   <span>{language === "sv" ? "Leverantorsskulder" : "Payables"}</span>
-                  <strong>{annualClosePayables} SEK</strong>
+                  <strong>{formatKronor(annualClosePayables, language)}</strong>
                 </article>
                 <article>
                   <span>{language === "sv" ? "Verifikat" : "Vouchers"}</span>

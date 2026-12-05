@@ -601,9 +601,9 @@ class AccountingPeriodLockServiceTest {
 
     assertThat(result.readyToLock()).isTrue();
     assertThat(result.payablesInvoiceCount()).isEqualTo(3);
-    assertThat(result.payablesTotalOutstanding()).isEqualTo(2400);
-    assertThat(result.payablesOverdueOutstanding()).isEqualTo(1700);
-    assertThat(result.payablesDueSoonOutstanding()).isEqualTo(700);
+    assertThat(result.payablesTotalOutstanding()).isEqualByComparingTo("2400");
+    assertThat(result.payablesOverdueOutstanding()).isEqualByComparingTo("1700");
+    assertThat(result.payablesDueSoonOutstanding()).isEqualByComparingTo("700");
     assertThat(result.warnings())
         .anyMatch(warning -> warning.contains("oppna leverantorsfakturor"))
         .anyMatch(warning -> warning.contains("Forfallna leverantorsskulder"));

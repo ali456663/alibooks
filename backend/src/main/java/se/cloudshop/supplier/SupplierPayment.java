@@ -12,6 +12,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -32,7 +33,9 @@ public class SupplierPayment {
   @Column(name = "payment_date", nullable = false)
   private LocalDate paymentDate;
 
-  private int amount;
+  // numeric(19,2) since step 4 of the ore migration.
+  @Column(name = "amount", precision = 19, scale = 2)
+  private BigDecimal amount;
 
   @Column(name = "amount_minor")
   private Long amountMinor;
@@ -46,11 +49,11 @@ public class SupplierPayment {
   protected SupplierPayment() {
   }
 
-  SupplierPayment(SupplierInvoice invoice, LocalDate paymentDate, int amount, String reference) {
+  SupplierPayment(SupplierInvoice invoice, LocalDate paymentDate, long amountMinor, String reference) {
     this.invoice = invoice;
     this.paymentDate = paymentDate;
-    this.amount = amount;
-    this.amountMinor = toMinorUnits(amount);
+    this.amount = BigDecimal.valueOf(amountMinor, 2);
+    this.amountMinor = amountMinor;
     this.currencyCode = invoice.getCurrencyCode();
     this.reference = reference == null ? "" : reference.trim();
     this.createdAt = Instant.now();
@@ -64,7 +67,7 @@ public class SupplierPayment {
     return paymentDate;
   }
 
-  public int getAmount() {
+  public BigDecimal getAmount() {
     return amount;
   }
 
@@ -90,11 +93,14 @@ public class SupplierPayment {
     return getAmountMinor();
   }
 
-  private static long toMinorUnits(int amount) {
+  private static long toMinorUnits(BigDecimal amount) {
+    if (amount == null) {
+      throw new IllegalStateException("Supplier payment amount is required.");
+    }
     try {
-      return Math.multiplyExact((long) amount, 100L);
+      return amount.movePointRight(2).longValueExact();
     } catch (ArithmeticException exception) {
-      throw new IllegalArgumentException("Supplier payment is outside the supported money range.", exception);
+      throw new IllegalStateException("Supplier payment amount must be a whole number of ore.", exception);
     }
   }
 

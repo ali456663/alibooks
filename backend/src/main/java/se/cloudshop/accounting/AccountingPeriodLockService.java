@@ -219,11 +219,11 @@ public class AccountingPeriodLockService {
     if (receivablesReport.overdueOutstanding() > 0) {
       warnings.add("Forfallna kundfordringar finns vid periodlasning, totalt " + receivablesReport.overdueOutstanding() + " SEK.");
     }
-    if (payablesReport.totalOutstanding() > 0) {
-      warnings.add(payablesReport.invoiceCount() + " oppna leverantorsfakturor finns vid periodlasning, totalt " + payablesReport.totalOutstanding() + " SEK.");
+    if (payablesReport.totalOutstanding().signum() > 0) {
+      warnings.add(payablesReport.invoiceCount() + " oppna leverantorsfakturor finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(payablesReport.totalOutstanding()) + " SEK.");
     }
-    if (payablesReport.overdueOutstanding() > 0) {
-      warnings.add("Forfallna leverantorsskulder finns vid periodlasning, totalt " + payablesReport.overdueOutstanding() + " SEK.");
+    if (payablesReport.overdueOutstanding().signum() > 0) {
+      warnings.add("Forfallna leverantorsskulder finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(payablesReport.overdueOutstanding()) + " SEK.");
     }
     if (lateBookingStats.lateVoucherCount() > 0) {
       warnings.add(lateBookingStats.lateVoucherCount() + " verifikat verkar vara bokforda mer an 35 dagar efter verifikationsdatum. Langsta efterslapning ar " + lateBookingStats.longestLagDays() + " dagar.");

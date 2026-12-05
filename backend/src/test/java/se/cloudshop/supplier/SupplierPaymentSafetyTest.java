@@ -47,7 +47,7 @@ class SupplierPaymentSafetyTest {
     assertThat(invoice.getPaymentRows().get(0).getAmountMinorValue()).isEqualTo(5000L);
     String history = invoice.getPaymentHistory();
     assertThatThrownBy(() -> invoice.registerPayment(LocalDate.now(), amount, "bad")).isInstanceOf(IllegalArgumentException.class);
-    assertThat(invoice.getPaidAmount()).isEqualTo(50);
+    assertThat(invoice.getPaidAmount()).isEqualByComparingTo("50");
     assertThat(invoice.getPaymentHistory()).isEqualTo(history);
     assertThat(invoice.getStatus()).isEqualTo("partial");
   }
@@ -62,10 +62,10 @@ class SupplierPaymentSafetyTest {
     assertThat(invoice.getPaidAmountMinor()).isEqualTo(10_000L);
     assertThat(invoice.getPaymentRows()).hasSize(1);
     assertThat(invoice.getRemainingAmountMinor()).isEqualTo(2_500L);
-    assertThat(invoice.getRemainingAmount()).isEqualTo(25);
+    assertThat(invoice.getRemainingAmount()).isEqualByComparingTo("25");
     assertThatThrownBy(() -> invoice.registerPayment(LocalDate.now(), 26, "too-much"))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThat(invoice.getPaidAmount()).isEqualTo(100);
+    assertThat(invoice.getPaidAmount()).isEqualByComparingTo("100");
     assertThat(invoice.getPaymentHistory()).doesNotContain("too-much");
   }
 }

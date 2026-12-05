@@ -210,9 +210,9 @@ public class AccountingExportController {
     csv.append("Forfallna kundfordringar,").append(report.receivablesOverdueOutstanding()).append("\n");
     csv.append("Kundfordringar som forfaller snart,").append(report.receivablesDueSoonOutstanding()).append("\n");
     csv.append("Oppna leverantorsfakturor,").append(report.payablesInvoiceCount()).append("\n");
-    csv.append("Leverantorsskulder totalt,").append(report.payablesTotalOutstanding()).append("\n");
-    csv.append("Forfallna leverantorsskulder,").append(report.payablesOverdueOutstanding()).append("\n");
-    csv.append("Leverantorsskulder som forfaller snart,").append(report.payablesDueSoonOutstanding()).append("\n");
+    csv.append("Leverantorsskulder totalt,").append(se.cloudshop.money.ReportMoney.text(report.payablesTotalOutstanding())).append("\n");
+    csv.append("Forfallna leverantorsskulder,").append(se.cloudshop.money.ReportMoney.text(report.payablesOverdueOutstanding())).append("\n");
+    csv.append("Leverantorsskulder som forfaller snart,").append(se.cloudshop.money.ReportMoney.text(report.payablesDueSoonOutstanding())).append("\n");
     csv.append("Bokforingskedja differens,").append(report.journalIntegrityDifference()).append("\n");
     csv.append("Bokforingsrader utan tydlig kallkoppling,").append(report.journalIntegrityMissingEvidenceCount()).append("\n");
     csv.append("Bokforingskedja periodstampel,").append(escape(report.journalIntegrityPeriodFingerprint())).append("\n");

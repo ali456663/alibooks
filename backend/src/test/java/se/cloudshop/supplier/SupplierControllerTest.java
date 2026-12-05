@@ -71,9 +71,9 @@ class SupplierControllerTest {
     );
 
     assertThat(invoice.getSupplierName()).isEqualTo("Adobe");
-    assertThat(invoice.getNetAmount()).isEqualTo(1000);
-    assertThat(invoice.getVatAmount()).isEqualTo(250);
-    assertThat(invoice.getTotalAmount()).isEqualTo(1250);
+    assertThat(invoice.getNetAmount()).isEqualByComparingTo("1000");
+    assertThat(invoice.getVatAmount()).isEqualByComparingTo("250");
+    assertThat(invoice.getTotalAmount()).isEqualByComparingTo("1250");
     assertThat(invoice.getStatus()).isEqualTo("unpaid");
     verify(accountingService).requireUnlockedAccountingDate(LocalDate.of(2026, 7, 1));
     verify(accountingService).createSupplierInvoiceEntries(invoice);
@@ -221,6 +221,50 @@ class SupplierControllerTest {
   }
 
   @Test
+  void supplierInvoiceWithOreIsStoredAndPaidExactly() {
+    Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
+    setSupplierId(supplier, 1L);
+    when(supplierRepository.findById(1L)).thenReturn(Optional.of(supplier));
+    when(supplierInvoiceRepository.save(any(SupplierInvoice.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+    SupplierInvoice invoice = supplierController.createSupplierInvoice("Bearer " + authHeaderToken(),
+        new CreateSupplierInvoiceRequest(1L, LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31), "Adobe Creative Cloud",
+            "OCR-ORE", new java.math.BigDecimal("1250.50"), new java.math.BigDecimal("250.10"), "5420",
+            false, "", "", ""));
+
+    assertThat(invoice.getTotalAmountMinorValue()).isEqualTo(125_050L);
+    assertThat(invoice.getVatAmountMinorValue()).isEqualTo(25_010L);
+    assertThat(invoice.getNetAmount()).isEqualByComparingTo("1000.40");
+
+    setSupplierInvoiceId(invoice, 11L);
+    when(supplierInvoiceRepository.findById(11L)).thenReturn(Optional.of(invoice));
+    when(supplierInvoiceRepository.saveAndFlush(any(SupplierInvoice.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    SupplierInvoice paid = supplierController.updateSupplierInvoiceStatus("Bearer " + authHeaderToken(), 11L,
+        new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.of(2026, 7, 20), new java.math.BigDecimal("100.25"), "BANK-ORE"));
+
+    assertThat(paid.getStatus()).isEqualTo("partial");
+    assertThat(paid.getRemainingAmount()).isEqualByComparingTo("1150.25");
+    assertThat(paid.getPaymentHistory()).contains("2026-07-20 - 100.25 SEK - BANK-ORE");
+    verify(accountingService).createSupplierInvoicePaymentEntriesMinor(paid, LocalDate.of(2026, 7, 20), 10_025L, "BANK-ORE");
+  }
+
+  @Test
+  void supplierInvoiceAmountWithMoreThanTwoDecimalsIsRefusedNotRounded() {
+    Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
+    setSupplierId(supplier, 1L);
+    when(supplierRepository.findById(1L)).thenReturn(Optional.of(supplier));
+
+    assertThatThrownBy(() -> supplierController.createSupplierInvoice("Bearer " + authHeaderToken(),
+        new CreateSupplierInvoiceRequest(1L, LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31), "Adobe",
+            "OCR-3D", new java.math.BigDecimal("1250.505"), new java.math.BigDecimal("250"), "5420",
+            false, "", "", "")))
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
+    verify(supplierInvoiceRepository, never()).save(any(SupplierInvoice.class));
+    verifyNoInteractions(accountingService);
+  }
+
+  @Test
   void supplierInvoiceCanBePartlyPaid() {
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
     SupplierInvoice invoice = new SupplierInvoice(
@@ -244,12 +288,12 @@ class SupplierControllerTest {
     );
 
     assertThat(updatedInvoice.getStatus()).isEqualTo("partial");
-    assertThat(updatedInvoice.getPaidAmount()).isEqualTo(100);
-    assertThat(updatedInvoice.getRemainingAmount()).isEqualTo(1150);
+    assertThat(updatedInvoice.getPaidAmount()).isEqualByComparingTo("100");
+    assertThat(updatedInvoice.getRemainingAmount()).isEqualByComparingTo("1150");
     assertThat(updatedInvoice.getPaymentReference()).isEqualTo("BANK-1");
     assertThat(updatedInvoice.getPaymentHistory()).contains("2026-07-20 - 100 SEK - BANK-1");
     verify(accountingService).createSupplierInvoiceEntries(invoice);
-    verify(accountingService).createSupplierInvoicePaymentEntries(invoice, LocalDate.of(2026, 7, 20), 100, "BANK-1");
+    verify(accountingService).createSupplierInvoicePaymentEntriesMinor(invoice, LocalDate.of(2026, 7, 20), 10_000L, "BANK-1");
   }
 
   @Test
@@ -409,7 +453,7 @@ class SupplierControllerTest {
   }
 
   @Test
-  void supplierInvoiceExportStopsWhenMinorShadowContainsOre() {
+  void supplierInvoiceExportStopsWhenOreShadowContradictsKronor() {
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
     SupplierInvoice invoice = new SupplierInvoice(
         supplier,
@@ -426,7 +470,7 @@ class SupplierControllerTest {
 
     assertThatThrownBy(() -> supplierController.exportSupplierInvoices("Bearer " + authHeaderToken()))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+        .hasMessageContaining("contradicting");
 
     verifyNoInteractions(auditService);
   }

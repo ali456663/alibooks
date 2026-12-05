@@ -34,6 +34,18 @@ export function toMinor(amount) {
   return minor;
 }
 
+// Parses a typed kronor amount with at most two decimals (comma or point) into
+// exact ore. Empty input is 0; anything else, including a third decimal, is null
+// so the caller refuses it instead of rounding.
+export function parseOreInput(value) {
+  const text = String(value ?? "").trim().replace(",", ".");
+  if (text === "") return 0;
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(text);
+  if (!match) return null;
+  const minor = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
+  return Number.isSafeInteger(minor) && minor <= 214748364700 ? minor : null;
+}
+
 // Adds kronor amounts exactly in ore, so 0.1 + 0.2 is 0.3 and balance checks
 // with === stay reliable.
 export function addMoney(...amounts) {

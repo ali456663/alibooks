@@ -1,7 +1,6 @@
 package se.cloudshop.accounting;
 
-import static se.cloudshop.accounting.ReportAmounts.reportAmount;
-
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -13,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import se.cloudshop.money.ReportMoney;
 import se.cloudshop.order.ReceivablesReportService;
 import se.cloudshop.settings.AppSettingsRepository;
 import se.cloudshop.supplier.PayablesReportService;
@@ -37,10 +37,10 @@ public class SubledgerControlService {
     LocalDate asOf = asOfDate == null ? LocalDate.now() : asOfDate;
     String method = settings.findById(1L).orElseThrow(() -> new ResponseStatusException(
         HttpStatus.CONFLICT, "Accounting settings must exist before reconciliation.")).getAccountingMethod();
-    Map<Long, Integer> customerBalances = new LinkedHashMap<>();
-    receivables.createAgingReport(asOf).invoices().forEach(row -> addBalance(customerBalances, row.invoiceId(), row.remainingAmount()));
-    Map<Long, Integer> supplierBalances = new LinkedHashMap<>();
-    payables.createAgingReport(asOf).invoices().forEach(row -> addBalance(supplierBalances, row.invoiceId(), row.remainingAmount()));
+    Map<Long, Long> customerBalances = new LinkedHashMap<>();
+    receivables.createAgingReport(asOf).invoices().forEach(row -> addBalance(customerBalances, row.invoiceId(), Math.multiplyExact((long) row.remainingAmount(), 100L)));
+    Map<Long, Long> supplierBalances = new LinkedHashMap<>();
+    payables.createAgingReport(asOf).invoices().forEach(row -> addBalance(supplierBalances, row.invoiceId(), row.remainingAmountMinor()));
     List<JournalEntry> entries = journal.findAll();
     boolean comparable = "INVOICE_METHOD".equals(method);
     var accounts = List.of(compare("1510", customerBalances, entries, asOf, comparable),
@@ -51,11 +51,11 @@ public class SubledgerControlService {
     return new SubledgerControlReport(asOf, method, status, accounts);
   }
 
-  private void addBalance(Map<Long, Integer> balances, Long id, int amount) {
-    if (id == null || amount <= 0 || balances.putIfAbsent(id, amount) != null) throw SettlementSnapshot.incomplete();
+  private void addBalance(Map<Long, Long> balances, Long id, long amountMinor) {
+    if (id == null || amountMinor <= 0 || balances.putIfAbsent(id, amountMinor) != null) throw SettlementSnapshot.incomplete();
   }
 
-  private SubledgerControlReport.AccountResult compare(String account, Map<Long, Integer> expected,
+  private SubledgerControlReport.AccountResult compare(String account, Map<Long, Long> expected,
       List<JournalEntry> entries, LocalDate asOf, boolean comparable) {
     Map<Long, Long> linked = new LinkedHashMap<>();
     long total = 0;
@@ -78,30 +78,27 @@ public class SubledgerControlService {
       if (id == null) unlinked++;
       else linked.merge(id, amount, Math::addExact);
     }
-    long subledgerMinor = expected.values().stream()
-        .mapToLong(value -> Math.multiplyExact((long) value, 100L))
-        .reduce(0L, Math::addExact);
-    int subledger = reportWholeKrona(subledgerMinor, account + " reskontra");
-    int ledger = reportWholeKrona(total, account + " huvudbok");
+    long subledgerMinor = expected.values().stream().reduce(0L, Math::addExact);
     var differences = new ArrayList<SubledgerControlReport.InvoiceDifference>();
     if (comparable) {
       var ids = new TreeSet<>(expected.keySet());
       ids.addAll(linked.keySet());
       for (Long id : ids) {
-        long expectedAmountMinor = Math.multiplyExact((long) expected.getOrDefault(id, 0), 100L);
-        int expectedAmount = reportWholeKrona(expectedAmountMinor, account + " reskontradetalj");
-        int ledgerAmount = reportWholeKrona(linked.getOrDefault(id, 0L), account + " huvudboksdetalj");
-        int difference = reportWholeKrona(Math.subtractExact(linked.getOrDefault(id, 0L), expectedAmountMinor),
-            account + " differens");
-        if (difference != 0) differences.add(new SubledgerControlReport.InvoiceDifference(id, expectedAmount, ledgerAmount, difference));
+        long expectedAmountMinor = expected.getOrDefault(id, 0L);
+        long ledgerAmountMinor = linked.getOrDefault(id, 0L);
+        long differenceMinor = Math.subtractExact(ledgerAmountMinor, expectedAmountMinor);
+        if (differenceMinor != 0L) {
+          differences.add(new SubledgerControlReport.InvoiceDifference(id, ReportMoney.kronor(expectedAmountMinor),
+              ReportMoney.kronor(ledgerAmountMinor), ReportMoney.kronor(differenceMinor)));
+        }
       }
     }
-    Integer difference = comparable ? reportWholeKrona(
-        Math.subtractExact(total, subledgerMinor), account + " totaldifferens") : null;
+    long differenceMinor = Math.subtractExact(total, subledgerMinor);
+    BigDecimal difference = comparable ? ReportMoney.kronor(differenceMinor) : null;
     String status = !comparable ? "UNSUPPORTED_METHOD"
-        : unlinked > 0 || undated > 0 || !differences.isEmpty() || difference != 0 ? "REVIEW_REQUIRED"
+        : unlinked > 0 || undated > 0 || !differences.isEmpty() || differenceMinor != 0L ? "REVIEW_REQUIRED"
         : rowCount == 0 && expected.isEmpty() ? "NO_DATA" : "MATCHED";
-    return new SubledgerControlReport.AccountResult(account, subledger, ledger, difference, status, unlinked, undated, differences);
+    return new SubledgerControlReport.AccountResult(account, ReportMoney.kronor(subledgerMinor), ReportMoney.kronor(total), difference, status, unlinked, undated, differences);
   }
 
   private Long sourceId(String account, JournalEntry entry) {
@@ -114,13 +111,5 @@ public class SubledgerControlService {
       return entry.getSupplierInvoice().getId();
     }
     return null;
-  }
-
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Reskontrakontrollen innehaller oren i " + field + ". Avstamningen har stoppats.");
-    }
-    return reportAmount(amountMinor / 100L);
   }
 }

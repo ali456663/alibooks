@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addMoney, formatKronor, normalizeJournalEntries, toMinor } from "../frontend/src/lib/journal-money.js";
+import { addMoney, formatKronor, normalizeJournalEntries, parseOreInput, toMinor } from "../frontend/src/lib/journal-money.js";
 
 const entry = (fields) => ({ voucherNumber: "V-1", accountNumber: "1930", ...fields });
 
@@ -40,4 +40,19 @@ test("money sums are exact in ore so balance checks with === hold", () => {
 test("kronor are shown with ore", () => {
   assert.equal(formatKronor(1234.5, "sv").replace(/\s/g, " "), "1 234,50 SEK");
   assert.equal(formatKronor(-0.01, "sv").replace(/[\s−]/g, (c) => (c === "−" ? "-" : " ")), "-0,01 SEK");
+});
+
+test("typed kronor become exact ore, and a third decimal is refused instead of rounded", () => {
+  assert.equal(parseOreInput("1250.50"), 125050);
+  assert.equal(parseOreInput("1250,5"), 125050);
+  assert.equal(parseOreInput(" 100.25 "), 10025);
+  assert.equal(parseOreInput("0.01"), 1);
+  assert.equal(parseOreInput(""), 0);
+  assert.equal(parseOreInput(1250.5), 125050);
+  assert.equal(parseOreInput("1250.505"), null);
+  assert.equal(parseOreInput("-5"), null);
+  assert.equal(parseOreInput("1e3"), null);
+  assert.equal(parseOreInput("12 50"), null);
+  assert.equal(parseOreInput("2147483647.00"), 214748364700);
+  assert.equal(parseOreInput("2147483647.01"), null);
 });

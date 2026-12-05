@@ -46,7 +46,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new RequiredTrigger("invoice_payments", "invoice_payments_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("invoice_payments", "a_invoice_payment_money_integrity_guard", "guard_customer_payment_money_integrity"),
       new RequiredTrigger("supplier_invoices", "supplier_invoices_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("supplier_invoice_payments", "supplier_invoice_payments_money_shadow_sync", "sync_supplier_payment_shadow_fields"),
       new RequiredTrigger("expenses", "expenses_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("expenses", "a_expenses_money_integrity_guard", "guard_decimal_money_integrity"),
@@ -84,11 +84,11 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new MoneyColumn("customer_orders", "paid_amount", "paid_amount_minor"),
       new MoneyColumn("customer_orders", "refunded_amount", "refunded_amount_minor"),
       new MoneyColumn("invoice_payments", "amount", "amount_minor"),
-      new MoneyColumn("supplier_invoices", "total_amount", "total_amount_minor"),
-      new MoneyColumn("supplier_invoices", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("supplier_invoices", "net_amount", "net_amount_minor"),
-      new MoneyColumn("supplier_invoices", "paid_amount", "paid_amount_minor"),
-      new MoneyColumn("supplier_invoice_payments", "amount", "amount_minor"),
+      new MoneyColumn("supplier_invoices", "total_amount", "total_amount_minor", true),
+      new MoneyColumn("supplier_invoices", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("supplier_invoices", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("supplier_invoices", "paid_amount", "paid_amount_minor", true),
+      new MoneyColumn("supplier_invoice_payments", "amount", "amount_minor", true),
       // numeric(19,2) since step 4 of the ore migration: receipts keep exact ore.
       new MoneyColumn("expenses", "net_amount", "net_amount_minor", true),
       new MoneyColumn("expenses", "vat_amount", "vat_amount_minor", true),
@@ -117,7 +117,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
   // Tables whose kronor columns are numeric(19,2) and may hold ore.
   private static final List<NumericTable> NUMERIC_TABLES = List.of(
       new NumericTable("journal_entries", List.of("debit", "credit")),
-      new NumericTable("expenses", List.of("net_amount", "vat_amount", "total_amount")));
+      new NumericTable("expenses", List.of("net_amount", "vat_amount", "total_amount")),
+      new NumericTable("supplier_invoices", List.of("total_amount", "vat_amount", "net_amount", "paid_amount")),
+      new NumericTable("supplier_invoice_payments", List.of("amount")));
   private static final List<String> REQUIRED_CHECK_NAMES = requiredCheckNames();
 
   private final JdbcTemplate jdbcTemplate;
@@ -474,7 +476,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'journal-entry-numeric-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'expense-numeric-v1')",
+            + "WHERE migration_key = 'expense-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'supplier-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -631,6 +635,8 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "WHERE migration_key = 'journal-entry-numeric-v1') "
               + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
               + "WHERE migration_key = 'expense-numeric-v1') "
+              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+              + "WHERE migration_key = 'supplier-numeric-v1') "
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {

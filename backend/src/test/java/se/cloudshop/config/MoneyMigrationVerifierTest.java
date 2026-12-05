@@ -379,7 +379,7 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void blocksHistoricalFractionalSupplierPaymentDespiteExactCentShadow() {
+  void blocksSubOreSupplierPaymentNowThatOreIsAllowed() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
@@ -387,7 +387,7 @@ class MoneyMigrationVerifierTest {
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'customer-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("FROM supplier_invoice_payments WHERE amount IS NOT NULL "
-        + "AND CAST(amount AS numeric) <> TRUNC(CAST(amount AS numeric))"), eq(Long.class)))
+        + "AND CAST(amount AS numeric) * 100 <> ROUND(CAST(amount AS numeric) * 100, 0)"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("JOIN pg_trigger"), eq(Long.class))).thenReturn(32L);
     when(jdbcTemplate.queryForObject(contains("FROM currencies"), eq(Integer.class))).thenReturn(2);
@@ -399,8 +399,8 @@ class MoneyMigrationVerifierTest {
         .hasMessageContaining("supplier_invoice_payments.amount");
     assertThat(verifier.status()).containsEntry("state", "blocked");
     verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM supplier_invoice_payments")
-            && sql.contains("TRUNC(CAST(amount AS numeric))")),
-        any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
+            && sql.contains("ROUND(CAST(amount AS numeric) * 100, 0)")),
+        any(), any(), any(), any(), eq("ROUNDING_REQUIRED"), any());
   }
 
   @Test
