@@ -64,9 +64,8 @@ public class StripePaymentService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice has no remaining amount to pay.");
     }
     long remainingAmountMinor = invoice.getRemainingAmountMinor();
-    if (remainingAmountMinor % 100L != 0) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Stripe checkout cannot represent an invoice balance with ore. Reconcile the invoice manually.");
+    if (remainingAmountMinor <= 0L) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice has no remaining amount to pay.");
     }
 
     SessionCreateParams params = SessionCreateParams.builder()
@@ -153,12 +152,11 @@ public class StripePaymentService {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Only SEK Stripe sales can be booked automatically.");
     }
     JsonNode amount = session.path("amount_total");
-    if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.longValue() <= 0
-        || amount.longValue() % 100 != 0 || amount.longValue() / 100 > Integer.MAX_VALUE) {
+    if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.longValue() <= 0L) {
       throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Stripe amount must be positive whole SEK within the supported range. Reconcile minor units manually.");
+          "Stripe amount must be a positive SEK minor-unit amount.");
     }
-    int paidAmount = Math.toIntExact(amount.longValue() / 100);
+    long paidAmountMinor = amount.longValue();
     String invoiceId = session.path("metadata").path("invoiceId").asText();
     long id;
     try {
@@ -172,15 +170,15 @@ public class StripePaymentService {
     Order invoice = orderRepository.findById(id)
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Invoice not found."));
     if (invoice.isCreditInvoice() || !("SENT".equals(invoice.getStatus()) || "PARTIALLY_PAID".equals(invoice.getStatus()))
-        || paidAmount > invoice.getRemainingAmount()) {
+        || paidAmountMinor > invoice.getRemainingAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Stripe payment conflicts with invoice status or remaining amount. Reconcile manually.");
     }
     if (event.getCreated() == null || event.getCreated() <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe event date is missing.");
     }
     LocalDate paymentDate = Instant.ofEpochSecond(event.getCreated()).atZone(ZoneId.of("Europe/Stockholm")).toLocalDate();
-    accountingService.createStripeInvoicePaymentEntries(invoice, paymentDate, paidAmount);
-    invoice.registerPayment(paymentDate, paidAmount, "Stripe " + sessionId);
+    accountingService.createStripeInvoicePaymentEntriesMinor(invoice, paymentDate, paidAmountMinor);
+    invoice.registerPaymentMinor(paymentDate, paidAmountMinor, "Stripe " + sessionId);
     orderRepository.save(invoice);
     stripeWebhookEventRepository.save(new StripeWebhookEvent(sessionKey, "checkout.session.booked"));
     recordEvent(event);

@@ -51,15 +51,18 @@ public class ProductService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Service name must contain at least 2 characters.");
     }
 
-    if (request.getPrice() <= 0) {
+    long priceMinor = request.getPriceMinorValue();
+    long discountPriceMinor = request.getDiscountPriceMinorValue();
+
+    if (priceMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Price must be greater than 0.");
     }
 
-    if (request.getDiscountPrice() < 0) {
+    if (discountPriceMinor < 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Discount price cannot be negative.");
     }
 
-    if (request.getDiscountPrice() > 0 && request.getDiscountPrice() >= request.getPrice()) {
+    if (discountPriceMinor > 0L && discountPriceMinor >= priceMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Discount price must be lower than ordinary price.");
     }
 
@@ -69,8 +72,8 @@ public class ProductService {
 
     product.setName(name);
     product.setDescription(cleanOptionalText(request.getDescription()));
-    product.setPrice(request.getPrice());
-    product.setDiscountPrice(request.getDiscountPrice());
+    product.setPriceMinor(priceMinor);
+    product.setDiscountPriceMinor(discountPriceMinor);
     product.setVatPercent(request.getVatPercent());
     product.setDiscountLabel(cleanOptionalText(request.getDiscountLabel()));
     product.setActive(request.isActive());

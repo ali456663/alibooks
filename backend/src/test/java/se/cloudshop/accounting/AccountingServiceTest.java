@@ -173,16 +173,16 @@ class AccountingServiceTest {
     invoice.registerRefund(invoice.getInvoiceDate(), first, "first refund");
     accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), last);
     List<JournalEntry> entries = savedJournalEntries();
-    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getCredit).sum())
-        .isEqualTo(invoice.getVatAmount());
-    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(invoice.getVatAmount());
+    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getCreditMinor).sum())
+        .isEqualTo(invoice.getVatAmountMinor());
+    assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebitMinor).sum())
+        .isEqualTo(invoice.getVatAmountMinor());
     assertThat(entries).allSatisfy(e -> {
-      assertThat(e.getDebit()).isNotNegative();
-      assertThat(e.getCredit()).isNotNegative();
+      assertThat(e.getDebitMinor()).isNotNegative();
+      assertThat(e.getCreditMinor()).isNotNegative();
     });
-    assertThat(entries.stream().mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(entries.stream().mapToLong(JournalEntry::getCredit).sum());
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinor).sum())
+        .isEqualTo(entries.stream().mapToLong(JournalEntry::getCreditMinor).sum());
   }
 
   @ParameterizedTest
@@ -632,13 +632,24 @@ class AccountingServiceTest {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     Order invoice = testInvoice(1000);
     invoice.setStatus("SENT");
-    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_001L);
+    invoice.setAmountsMinor(100_000L, 25_050L, 125_050L);
 
-    assertThatThrownBy(() -> accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 625))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 125_050L);
 
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).hasSize(3);
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("1930");
+      assertThat(entry.getDebitMinor()).isEqualTo(125_050L);
+    });
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("3041");
+      assertThat(entry.getCreditMinor()).isEqualTo(100_000L);
+    });
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("2611");
+      assertThat(entry.getCreditMinor()).isEqualTo(25_050L);
+    });
   }
 
   @Test
@@ -648,13 +659,13 @@ class AccountingServiceTest {
     Order invoice = testInvoice(1000);
     invoice.setStatus("SENT");
 
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 1);
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 1L);
 
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).hasSize(2);
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1930", "3041");
-    assertThat(entries.stream().mapToInt(JournalEntry::getDebit).sum()).isEqualTo(1);
-    assertThat(entries.stream().mapToInt(JournalEntry::getCredit).sum()).isEqualTo(1);
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinor).sum()).isEqualTo(1L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinor).sum()).isEqualTo(1L);
   }
 
   @Test
@@ -674,18 +685,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isEqualTo(333);
-      assertThat(entry.getCredit()).isZero();
+      assertThat(entry.getDebitMinor()).isEqualTo(33_300L);
+      assertThat(entry.getCreditMinor()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("3041");
-      assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(266);
+      assertThat(entry.getDebitMinor()).isZero();
+      assertThat(entry.getCreditMinor()).isEqualTo(26_640L);
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2611");
-      assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(67);
+      assertThat(entry.getDebitMinor()).isZero();
+      assertThat(entry.getCreditMinor()).isEqualTo(6_660L);
     });
   }
 
@@ -759,28 +770,40 @@ class AccountingServiceTest {
     invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
     invoice.setStatus("CREDITED");
 
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1);
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 1L);
 
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).hasSize(2);
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "1930");
-    assertThat(entries.stream().mapToInt(JournalEntry::getDebit).sum()).isEqualTo(1);
-    assertThat(entries.stream().mapToInt(JournalEntry::getCredit).sum()).isEqualTo(1);
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinor).sum()).isEqualTo(1L);
+    assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinor).sum()).isEqualTo(1L);
   }
 
   @Test
-  void cashMethodRefundStopsWhenInvoiceVatShadowContainsOre() {
+  void cashMethodRefundBooksExactOreVatFromInvoice() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
+    when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
-    invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
+    invoice.setAmountsMinor(100_000L, 25_050L, 125_050L);
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 125_050L, "Bank");
     invoice.setStatus("CREDITED");
-    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_001L);
 
-    assertThatThrownBy(() -> accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1250))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 125_050L);
 
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).hasSize(3);
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("3041");
+      assertThat(entry.getDebitMinor()).isEqualTo(100_000L);
+    });
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("2611");
+      assertThat(entry.getDebitMinor()).isEqualTo(25_050L);
+    });
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("1930");
+      assertThat(entry.getCreditMinor()).isEqualTo(125_050L);
+    });
   }
 
   @Test

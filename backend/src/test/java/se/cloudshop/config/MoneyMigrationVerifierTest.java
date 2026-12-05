@@ -426,10 +426,10 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void blocksFractionalOrderTotalEvenWhenItsCentShadowMatches() {
+  void blocksFractionalCardPurchaseTotalEvenWhenItsCentShadowMatches() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
-    when(jdbcTemplate.queryForObject(contains("FROM customer_orders WHERE total_amount IS NOT NULL "
+    when(jdbcTemplate.queryForObject(contains("FROM card_purchases WHERE total_amount IS NOT NULL "
         + "AND CAST(total_amount AS numeric) <> TRUNC(CAST(total_amount AS numeric))"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
@@ -443,9 +443,9 @@ class MoneyMigrationVerifierTest {
 
     org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("customer_orders.total_amount");
+        .hasMessageContaining("card_purchases.total_amount");
     assertThat(verifier.status()).containsEntry("state", "blocked");
-    verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM customer_orders")
+    verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM card_purchases")
             && sql.contains("TRUNC(CAST(total_amount AS numeric))")),
         any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
   }

@@ -1156,3 +1156,25 @@ ALTER TABLE supplier_invoices ALTER COLUMN net_amount TYPE numeric(19, 2) USING 
 ALTER TABLE supplier_invoices ALTER COLUMN paid_amount TYPE numeric(19, 2) USING paid_amount::numeric(19, 2);
 -- 560
 INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('supplier-invoices-minor-v2', 'whole-sek-supplier-invoices', 'ore-numeric-supplier-invoices') ON CONFLICT (migration_key) DO NOTHING;
+-- 561
+ALTER TABLE products ALTER COLUMN price TYPE numeric(19, 2) USING price::numeric(19, 2);
+-- 562
+ALTER TABLE products ALTER COLUMN discount_price TYPE numeric(19, 2) USING discount_price::numeric(19, 2);
+-- 563
+ALTER TABLE customer_orders ALTER COLUMN ordinary_price TYPE numeric(19, 2) USING ordinary_price::numeric(19, 2);
+-- 564
+ALTER TABLE customer_orders ALTER COLUMN discount_amount TYPE numeric(19, 2) USING discount_amount::numeric(19, 2);
+-- 565
+ALTER TABLE customer_orders ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2);
+-- 566
+ALTER TABLE customer_orders ALTER COLUMN vat_amount TYPE numeric(19, 2) USING vat_amount::numeric(19, 2);
+-- 567
+ALTER TABLE customer_orders ALTER COLUMN total_amount TYPE numeric(19, 2) USING total_amount::numeric(19, 2);
+-- 568
+ALTER TABLE customer_orders ALTER COLUMN paid_amount TYPE numeric(19, 2) USING paid_amount::numeric(19, 2);
+-- 569
+ALTER TABLE customer_orders ALTER COLUMN refunded_amount TYPE numeric(19, 2) USING refunded_amount::numeric(19, 2);
+-- 570
+ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2);
+-- 571
+INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('orders-products-minor-v2', 'whole-sek-orders-products', 'ore-numeric-orders-products') ON CONFLICT (migration_key) DO NOTHING;

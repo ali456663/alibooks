@@ -14,6 +14,8 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -43,12 +45,14 @@ public class Order {
   private String plusGiro;
   private String paymentRecipient;
   private LocalDate paidDate;
-  private int paidAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal paidAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "paid_amount_minor")
   private Long paidAmountMinor;
   private String paymentReference;
   private LocalDate refundDate;
-  private int refundedAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal refundedAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "refunded_amount_minor")
   private Long refundedAmountMinor;
   private String refundReference;
@@ -62,13 +66,16 @@ public class Order {
 
   private Instant createdAt;
   private String status;
-  private int netAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal netAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "net_amount_minor")
   private Long netAmountMinor;
-  private int vatAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal vatAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "vat_amount_minor")
   private Long vatAmountMinor;
-  private int totalAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal totalAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "total_amount_minor")
   private Long totalAmountMinor;
   @Column(name = "currency_code", nullable = false, length = 3)
@@ -76,10 +83,12 @@ public class Order {
   @jakarta.persistence.Column(nullable = false, columnDefinition = "integer default 25")
   private int vatPercent = 25;
   private int quantity = 1;
-  private int ordinaryPrice;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal ordinaryPrice = BigDecimal.ZERO.setScale(2);
   @Column(name = "ordinary_price_minor")
   private Long ordinaryPriceMinor;
-  private int discountAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal discountAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "discount_amount_minor")
   private Long discountAmountMinor;
   private String discountLabel;
@@ -186,14 +195,18 @@ public class Order {
     copy.fTaxApproved = original.fTaxApproved;
     copy.quantity = original.getQuantity();
     copy.ordinaryPrice = original.ordinaryPrice;
+    copy.ordinaryPriceMinor = original.ordinaryPriceMinor;
     copy.discountAmount = original.discountAmount;
+    copy.discountAmountMinor = original.discountAmountMinor;
     copy.discountLabel = original.discountLabel;
     copy.vatPercent = original.vatPercent;
     copy.creditedInvoiceNumber = original.invoiceNumber;
     copy.documentSnapshot = original.documentSnapshot == null ? null
         : original.documentSnapshot.withCreditedInvoiceNumber(original.invoiceNumber);
-    copy.setAmounts(original.netAmount, original.vatAmount, original.totalAmount);
+    copy.setAmountsMinor(original.netAmountMinorValue(), original.vatAmountMinorValue(), original.totalAmountMinorValue());
+    copy.paidAmount = BigDecimal.ZERO.setScale(2);
     copy.paidAmountMinor = 0L;
+    copy.refundedAmount = BigDecimal.ZERO.setScale(2);
     copy.refundedAmountMinor = 0L;
     return copy;
   }
@@ -263,7 +276,7 @@ public class Order {
   }
 
   public int getPaidAmount() {
-    return paidAmount;
+    return wholeKronaTruncated(paidAmount);
   }
 
   public String getPaymentReference() {
@@ -275,7 +288,7 @@ public class Order {
   }
 
   public int getRefundedAmount() {
-    return refundedAmount;
+    return wholeKronaTruncated(refundedAmount);
   }
 
   public String getRefundReference() {
@@ -309,7 +322,7 @@ public class Order {
       return 0;
     }
 
-    return wholeKrona(getRemainingAmountMinor(), "remainingAmount");
+    return Math.toIntExact(getRemainingAmountMinor() / 100L);
   }
 
   public boolean hasRemainingAmount() {
@@ -320,11 +333,14 @@ public class Order {
   }
 
   public int getRefundableAmount() {
-    if (!"CREDITED".equals(status)) {
-      return 0;
-    }
+    return Math.toIntExact(getRefundableAmountMinor() / 100L);
+  }
 
-    return wholeKrona(Math.max(paidAmountMinorValue() - refundedAmountMinorValue(), 0L), "refundableAmount");
+  public long getRefundableAmountMinor() {
+    if (!"CREDITED".equals(status)) {
+      return 0L;
+    }
+    return Math.max(paidAmountMinorValue() - refundedAmountMinorValue(), 0L);
   }
 
   @com.fasterxml.jackson.annotation.JsonIgnore
@@ -333,22 +349,30 @@ public class Order {
   }
 
   public void registerPayment(LocalDate paidDate, int paymentAmount, String paymentReference) {
-    if (paymentAmount <= 0) {
+    registerPaymentMinor(paidDate, toMinorUnits(paymentAmount, "paymentAmount"), paymentReference);
+  }
+
+  public void registerPaymentMinor(LocalDate paidDate, long paymentAmountMinor, String paymentReference) {
+    if (paymentAmountMinor <= 0L) {
       throw new IllegalArgumentException("Payment amount must be greater than zero.");
     }
-    long newPaidAmountMinor = Math.addExact(paidAmountMinorValue(), toMinorUnits(paymentAmount, "paymentAmount"));
+    long newPaidAmountMinor = Math.addExact(paidAmountMinorValue(), paymentAmountMinor);
     if (newPaidAmountMinor > totalAmountMinorValue()) {
       throw new IllegalArgumentException("Payment amount cannot be greater than the remaining invoice amount.");
     }
     this.paidDate = paidDate;
     this.paidAmountMinor = newPaidAmountMinor;
-    this.paidAmount = wholeKrona(newPaidAmountMinor, "paidAmount");
+    this.paidAmount = fromMinorUnits(newPaidAmountMinor);
     this.paymentReference = paymentReference;
     this.status = newPaidAmountMinor >= totalAmountMinorValue() ? "PAID" : "PARTIALLY_PAID";
-    this.payments.add(new InvoicePayment(this, paidDate, paymentAmount, paymentReference));
+    this.payments.add(InvoicePayment.ofMinor(this, paidDate, paymentAmountMinor, paymentReference));
   }
 
   public boolean hasPayment(LocalDate paymentDate, int paymentAmount, String paymentReference) {
+    return hasPaymentMinor(paymentDate, toMinorUnits(paymentAmount, "paymentAmount"), paymentReference);
+  }
+
+  public boolean hasPaymentMinor(LocalDate paymentDate, long paymentAmountMinor, String paymentReference) {
     String normalizedReference = normalizePaymentReference(paymentReference);
     if (normalizedReference.isBlank()) {
       return false;
@@ -357,21 +381,25 @@ public class Order {
     return this.payments.stream()
         .anyMatch(payment -> payment.getPaymentDate() != null
             && payment.getPaymentDate().equals(paymentDate)
-            && payment.getAmountMinorValue() == toMinorUnits(paymentAmount, "paymentAmount")
+            && payment.getAmountMinorValue() == paymentAmountMinor
             && normalizePaymentReference(payment.getReference()).equals(normalizedReference));
   }
 
   public void registerRefund(LocalDate refundDate, int refundAmount, String refundReference) {
-    if (refundAmount <= 0) {
+    registerRefundMinor(refundDate, toMinorUnits(refundAmount, "refundAmount"), refundReference);
+  }
+
+  public void registerRefundMinor(LocalDate refundDate, long refundAmountMinor, String refundReference) {
+    if (refundAmountMinor <= 0L) {
       throw new IllegalArgumentException("Refund amount must be greater than zero.");
     }
-    long newRefundedAmountMinor = Math.addExact(refundedAmountMinorValue(), toMinorUnits(refundAmount, "refundAmount"));
+    long newRefundedAmountMinor = Math.addExact(refundedAmountMinorValue(), refundAmountMinor);
     if (newRefundedAmountMinor > paidAmountMinorValue()) {
       throw new IllegalArgumentException("Refund amount cannot be greater than the refundable invoice amount.");
     }
     this.refundDate = refundDate;
     this.refundedAmountMinor = newRefundedAmountMinor;
-    this.refundedAmount = wholeKrona(newRefundedAmountMinor, "refundedAmount");
+    this.refundedAmount = fromMinorUnits(newRefundedAmountMinor);
     this.refundReference = refundReference;
   }
 
@@ -404,11 +432,11 @@ public class Order {
   }
 
   public int getNetAmount() {
-    return netAmount;
+    return wholeKronaTruncated(netAmount);
   }
 
   public int getVatAmount() {
-    return vatAmount;
+    return wholeKronaTruncated(vatAmount);
   }
 
   public int getVatPercent() {
@@ -416,7 +444,7 @@ public class Order {
   }
 
   public int getTotalAmount() {
-    return totalAmount;
+    return wholeKronaTruncated(totalAmount);
   }
 
   public int getQuantity() {
@@ -424,11 +452,11 @@ public class Order {
   }
 
   public int getOrdinaryPrice() {
-    return ordinaryPrice;
+    return wholeKronaTruncated(ordinaryPrice);
   }
 
   public int getDiscountAmount() {
-    return discountAmount;
+    return wholeKronaTruncated(discountAmount);
   }
 
   public Long getNetAmountMinor() {
@@ -493,22 +521,30 @@ public class Order {
   }
 
   public void setAmounts(int netAmount, int vatAmount, int totalAmount) {
-    if ((long) netAmount + vatAmount != totalAmount) {
+    setAmountsMinor(
+        toMinorUnits(netAmount, "netAmount"),
+        toMinorUnits(vatAmount, "vatAmount"),
+        toMinorUnits(totalAmount, "totalAmount")
+    );
+  }
+
+  public void setAmountsMinor(long netAmountMinor, long vatAmountMinor, long totalAmountMinor) {
+    if (Math.addExact(netAmountMinor, vatAmountMinor) != totalAmountMinor) {
       throw new IllegalArgumentException("Invoice total must equal net amount plus VAT amount.");
     }
 
-    boolean hasPositiveAmount = netAmount > 0 || vatAmount > 0 || totalAmount > 0;
-    boolean hasNegativeAmount = netAmount < 0 || vatAmount < 0 || totalAmount < 0;
+    boolean hasPositiveAmount = netAmountMinor > 0L || vatAmountMinor > 0L || totalAmountMinor > 0L;
+    boolean hasNegativeAmount = netAmountMinor < 0L || vatAmountMinor < 0L || totalAmountMinor < 0L;
     if (hasPositiveAmount && hasNegativeAmount) {
       throw new IllegalArgumentException("Invoice amounts must not mix positive and negative values.");
     }
 
-    this.netAmount = netAmount;
-    this.vatAmount = vatAmount;
-    this.totalAmount = totalAmount;
-    this.netAmountMinor = toMinorUnits(netAmount, "netAmount");
-    this.vatAmountMinor = toMinorUnits(vatAmount, "vatAmount");
-    this.totalAmountMinor = toMinorUnits(totalAmount, "totalAmount");
+    this.netAmountMinor = netAmountMinor;
+    this.vatAmountMinor = vatAmountMinor;
+    this.totalAmountMinor = totalAmountMinor;
+    this.netAmount = fromMinorUnits(netAmountMinor);
+    this.vatAmount = fromMinorUnits(vatAmountMinor);
+    this.totalAmount = fromMinorUnits(totalAmountMinor);
   }
 
   public String getStripeCheckoutSessionId() {
@@ -521,29 +557,47 @@ public class Order {
 
   private void calculateAmounts(Product product) {
     int invoiceQuantity = getQuantity();
-    if (product.getPrice() < 0 || product.getEffectivePrice() < 0) {
+    long productPriceMinor = product.getPriceMinorValue();
+    long effectivePriceMinor = product.getEffectivePriceMinor();
+    if (productPriceMinor < 0L || effectivePriceMinor < 0L) {
       throw new IllegalArgumentException("Invoice prices must not be negative.");
     }
-    this.ordinaryPrice = Math.multiplyExact(product.getPrice(), invoiceQuantity);
-    this.netAmount = Math.multiplyExact(product.getEffectivePrice(), invoiceQuantity);
-    this.discountAmount = Math.max(ordinaryPrice - netAmount, 0);
-    this.ordinaryPriceMinor = toMinorUnits(this.ordinaryPrice, "ordinaryPrice");
-    this.discountAmountMinor = toMinorUnits(this.discountAmount, "discountAmount");
+    this.ordinaryPriceMinor = Math.multiplyExact(productPriceMinor, invoiceQuantity);
+    this.netAmountMinor = Math.multiplyExact(effectivePriceMinor, invoiceQuantity);
+    this.discountAmountMinor = Math.max(this.ordinaryPriceMinor - this.netAmountMinor, 0L);
+    this.ordinaryPrice = fromMinorUnits(this.ordinaryPriceMinor);
+    this.discountAmount = fromMinorUnits(this.discountAmountMinor);
     this.discountLabel = product.getDiscountLabel();
     if (!se.cloudshop.product.VatRate.isSupported(product.getVatPercent())) {
       throw new IllegalArgumentException("Unsupported invoice VAT rate.");
     }
     this.vatPercent = product.getVatPercent();
-    long calculatedVatAmountMinor = Math.multiplyExact((long) netAmount, vatPercent);
-    if (calculatedVatAmountMinor % 100L != 0L) {
-      throw new IllegalArgumentException(
-          "Invoice VAT contains ore that the current whole-krona invoice model cannot represent. Complete the minor-unit migration before issuing this invoice.");
-    }
-    this.vatAmount = Math.toIntExact(calculatedVatAmountMinor / 100L);
-    this.totalAmount = Math.addExact(netAmount, vatAmount);
-    this.netAmountMinor = toMinorUnits(this.netAmount, "netAmount");
-    this.vatAmountMinor = calculatedVatAmountMinor;
+    this.vatAmountMinor = BigDecimal.valueOf(this.netAmountMinor)
+        .multiply(BigDecimal.valueOf(this.vatPercent))
+        .divide(BigDecimal.valueOf(100L), 0, RoundingMode.HALF_UP)
+        .longValueExact();
     this.totalAmountMinor = Math.addExact(this.netAmountMinor, this.vatAmountMinor);
+    this.netAmount = fromMinorUnits(this.netAmountMinor);
+    this.vatAmount = fromMinorUnits(this.vatAmountMinor);
+    this.totalAmount = fromMinorUnits(this.totalAmountMinor);
+  }
+
+  private static BigDecimal fromMinorUnits(long amountMinor) {
+    return BigDecimal.valueOf(amountMinor, 2);
+  }
+
+  private static long toMinorUnits(BigDecimal amount) {
+    if (amount == null) {
+      return 0L;
+    }
+    return amount.movePointRight(2).longValueExact();
+  }
+
+  private static int wholeKronaTruncated(BigDecimal amount) {
+    if (amount == null) {
+      return 0;
+    }
+    return amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   private static long toMinorUnits(int amount, String field) {
@@ -554,31 +608,28 @@ public class Order {
     }
   }
 
-  private static int wholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0) {
-      throw new IllegalStateException("Invoice " + field + " contains ore that the legacy API cannot represent.");
-    }
-    try {
-      return Math.toIntExact(amountMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new IllegalStateException("Invoice " + field + " is outside the supported whole-krona API range.", exception);
-    }
+  private long netAmountMinorValue() {
+    return minorValue(netAmountMinor, netAmount);
+  }
+
+  private long vatAmountMinorValue() {
+    return minorValue(vatAmountMinor, vatAmount);
   }
 
   private long totalAmountMinorValue() {
-    return minorValue(totalAmountMinor, totalAmount, "totalAmount");
+    return minorValue(totalAmountMinor, totalAmount);
   }
 
   private long paidAmountMinorValue() {
-    return minorValue(paidAmountMinor, paidAmount, "paidAmount");
+    return minorValue(paidAmountMinor, paidAmount);
   }
 
   private long refundedAmountMinorValue() {
-    return minorValue(refundedAmountMinor, refundedAmount, "refundedAmount");
+    return minorValue(refundedAmountMinor, refundedAmount);
   }
 
-  private static long minorValue(Long shadow, int legacy, String field) {
-    return shadow == null ? toMinorUnits(legacy, field) : shadow;
+  private static long minorValue(Long shadow, BigDecimal amount) {
+    return shadow == null ? toMinorUnits(amount) : shadow;
   }
 
   @PostLoad
@@ -597,13 +648,13 @@ public class Order {
 
   @PrePersist
   void initializeMinorUnits() {
-    if (netAmountMinor == null) netAmountMinor = toMinorUnits(netAmount, "netAmount");
-    if (vatAmountMinor == null) vatAmountMinor = toMinorUnits(vatAmount, "vatAmount");
-    if (totalAmountMinor == null) totalAmountMinor = toMinorUnits(totalAmount, "totalAmount");
-    if (paidAmountMinor == null) paidAmountMinor = toMinorUnits(paidAmount, "paidAmount");
-    if (refundedAmountMinor == null) refundedAmountMinor = toMinorUnits(refundedAmount, "refundedAmount");
-    if (ordinaryPriceMinor == null) ordinaryPriceMinor = toMinorUnits(ordinaryPrice, "ordinaryPrice");
-    if (discountAmountMinor == null) discountAmountMinor = toMinorUnits(discountAmount, "discountAmount");
+    if (netAmountMinor == null) netAmountMinor = toMinorUnits(netAmount);
+    if (vatAmountMinor == null) vatAmountMinor = toMinorUnits(vatAmount);
+    if (totalAmountMinor == null) totalAmountMinor = toMinorUnits(totalAmount);
+    if (paidAmountMinor == null) paidAmountMinor = toMinorUnits(paidAmount);
+    if (refundedAmountMinor == null) refundedAmountMinor = toMinorUnits(refundedAmount);
+    if (ordinaryPriceMinor == null) ordinaryPriceMinor = toMinorUnits(ordinaryPrice);
+    if (discountAmountMinor == null) discountAmountMinor = toMinorUnits(discountAmount);
     validateMinorUnitShadow();
   }
 
@@ -612,8 +663,14 @@ public class Order {
     validateMinorUnitShadow();
   }
 
-  private static boolean matches(Long shadow, int legacy) {
-    return shadow != null && shadow == toMinorUnits(legacy, "amount");
+  private static boolean matches(Long shadow, BigDecimal amount) {
+    if (shadow == null || amount == null) {
+      return false;
+    }
+    if (amount.stripTrailingZeros().scale() > 2) {
+      return false;
+    }
+    return amount.compareTo(fromMinorUnits(shadow)) == 0;
   }
 
   private int normalizeQuantity(int quantity) {

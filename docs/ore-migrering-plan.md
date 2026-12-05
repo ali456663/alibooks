@@ -134,3 +134,19 @@ stoppa de rapporter som annu raknar i hela kronor.
   exakta oren kolumnvis for `supplier_invoices`.
 - Leverantorsfakturaformularet i frontend tar emot decimaler (`step="0.01"`)
   och skickar exakta oren via `parseSekInputToMinor`.
+
+## Steg 4b-3: produkter, kundfakturor, inbetalningar och Stripe i exakta oren
+
+- `db/migrations/001_startup_schema_patch.sql` och `DatabaseSchemaPatch.java`
+  migrerar `products` (`price`, `discount_price`), `customer_orders`
+  (`ordinary_price`, `discount_amount`, `net_amount`, `vat_amount`,
+  `total_amount`, `paid_amount`, `refunded_amount`) och `invoice_payments`
+  (`amount`) till `numeric(19, 2)` (markor `orders-products-minor-v2`).
+- `Product`, `Order`, `InvoicePayment`, `OrderController`, `AccountingService`
+  (inklusive kontantmetodens momsfordelning), `StripePaymentService` och
+  `ReceivablesReportService` beraknar, sparar och bokfor nu kundfakturor,
+  kreditfakturor, inbetalningar och aterbetalningar i exakta oren.
+- `MoneyMigrationVerifier` tillater exakta oren kolumnvis for `products`,
+  `customer_orders` och `invoice_payments`.
+- Tjanste-, betalnings- och aterbetalningsformularen i frontend tar emot
+  decimaler (`step="0.01"`) och skickar exakta oren via `parseSekInputToMinor`.

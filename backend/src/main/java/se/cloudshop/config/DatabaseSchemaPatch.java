@@ -595,5 +595,16 @@ public class DatabaseSchemaPatch implements CommandLineRunner {
     jdbcTemplate.execute("ALTER TABLE supplier_invoices ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2)");
     jdbcTemplate.execute("ALTER TABLE supplier_invoices ALTER COLUMN paid_amount TYPE numeric(19, 2) USING paid_amount::numeric(19, 2)");
     jdbcTemplate.execute("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('supplier-invoices-minor-v2', 'whole-sek-supplier-invoices', 'ore-numeric-supplier-invoices') ON CONFLICT (migration_key) DO NOTHING");
+    jdbcTemplate.execute("ALTER TABLE products ALTER COLUMN price TYPE numeric(19, 2) USING price::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE products ALTER COLUMN discount_price TYPE numeric(19, 2) USING discount_price::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN ordinary_price TYPE numeric(19, 2) USING ordinary_price::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN discount_amount TYPE numeric(19, 2) USING discount_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN vat_amount TYPE numeric(19, 2) USING vat_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN total_amount TYPE numeric(19, 2) USING total_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN paid_amount TYPE numeric(19, 2) USING paid_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN refunded_amount TYPE numeric(19, 2) USING refunded_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2)");
+    jdbcTemplate.execute("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('orders-products-minor-v2', 'whole-sek-orders-products', 'ore-numeric-orders-products') ON CONFLICT (migration_key) DO NOTHING");
   }
 }

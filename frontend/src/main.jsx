@@ -638,8 +638,21 @@ function invoiceRemainingAmount(item) {
   return Math.max(invoiceTotalAmount(item) - invoicePaidAmount(item), 0);
 }
 
+function invoiceRemainingAmountMinor(item) {
+  if (!item || (item.status || "DRAFT") === "DRAFT" || item.status === "CREDITED" || item.creditInvoice) {
+    return 0n;
+  }
+  const totalMinor = item.totalAmountMinor !== undefined && item.totalAmountMinor !== null
+    ? BigInt(item.totalAmountMinor)
+    : BigInt(invoiceTotalAmount(item)) * 100n;
+  const paidMinor = item.paidAmountMinor !== undefined && item.paidAmountMinor !== null
+    ? BigInt(item.paidAmountMinor)
+    : BigInt(invoicePaidAmount(item)) * 100n;
+  return totalMinor > paidMinor ? totalMinor - paidMinor : 0n;
+}
+
 function invoiceHasRegisteredPayment(item) {
-  return invoicePaidAmount(item) > 0 || (item.payments || []).length > 0;
+  return invoicePaidAmount(item) > 0 || (item.paidAmountMinor || 0) > 0 || (item.payments || []).length > 0;
 }
 
 function invoiceRefundableAmount(item) {
@@ -648,6 +661,32 @@ function invoiceRefundableAmount(item) {
   }
 
   return Math.max(invoicePaidAmount(item) - invoiceRefundedAmount(item), 0);
+}
+
+function invoiceRefundableAmountMinor(item) {
+  if (!item || item.status !== "CREDITED") {
+    return 0n;
+  }
+  if (item.refundableAmountMinor !== undefined && item.refundableAmountMinor !== null) {
+    const val = BigInt(item.refundableAmountMinor);
+    return val > 0n ? val : 0n;
+  }
+  const paidMinor = item.paidAmountMinor !== undefined && item.paidAmountMinor !== null
+    ? BigInt(item.paidAmountMinor)
+    : BigInt(invoicePaidAmount(item)) * 100n;
+  const refundedMinor = item.refundedAmountMinor !== undefined && item.refundedAmountMinor !== null
+    ? BigInt(item.refundedAmountMinor)
+    : BigInt(invoiceRefundedAmount(item)) * 100n;
+  return paidMinor > refundedMinor ? paidMinor - refundedMinor : 0n;
+}
+
+function minorToInputString(minor) {
+  const value = typeof minor === "bigint" ? minor : BigInt(minor || 0);
+  const sign = value < 0n ? "-" : "";
+  const abs = value < 0n ? -value : value;
+  const whole = abs / 100n;
+  const ore = abs % 100n;
+  return ore === 0n ? `${sign}${whole}` : `${sign}${whole}.${String(ore).padStart(2, "0")}`;
 }
 
 function invoiceCanBeCredited(item) {
@@ -6473,35 +6512,27 @@ function App() {
     setError("");
     setServiceMessage("");
 
-    const price = Number(servicePrice || 0);
-    const discountPrice = Number(serviceDiscountPrice || 0);
+    const priceMinor = parseSekInputToMinor(servicePrice);
+    const discountPriceMinor = String(serviceDiscountPrice || "").trim() === ""
+      ? 0n
+      : parseSekInputToMinor(serviceDiscountPrice);
 
     if (serviceName.trim().length < 2) {
       setError(language === "sv" ? "Tjanstens namn maste innehalla minst 2 tecken." : "Service name must contain at least 2 characters.");
       return;
     }
 
-    if (price <= 0) {
-      setError(language === "sv" ? "Ordinarie pris maste vara storre an 0." : "Ordinary price must be greater than 0.");
+    if (priceMinor === null || priceMinor <= 0n) {
+      setError(language === "sv" ? "Ordinarie pris maste vara storre an 0 med hogst 2 decimaler." : "Ordinary price must be greater than 0 with at most 2 decimals.");
       return;
     }
 
-    if (!Number.isSafeInteger(price)) {
-      setError(language === "sv" ? "Ordinarie pris maste anges i hela kronor." : "Ordinary price must be entered in whole kronor.");
+    if (discountPriceMinor === null || discountPriceMinor < 0n) {
+      setError(language === "sv" ? "Rabattpris kan inte vara negativt och far ha hogst 2 decimaler." : "Discount price cannot be negative and may have at most 2 decimals.");
       return;
     }
 
-    if (discountPrice < 0) {
-      setError(language === "sv" ? "Rabattpris kan inte vara negativt." : "Discount price cannot be negative.");
-      return;
-    }
-
-    if (!Number.isSafeInteger(discountPrice)) {
-      setError(language === "sv" ? "Rabattpris maste anges i hela kronor." : "Discount price must be entered in whole kronor.");
-      return;
-    }
-
-    if (discountPrice > 0 && discountPrice >= price) {
+    if (discountPriceMinor > 0n && discountPriceMinor >= priceMinor) {
       setError(language === "sv" ? "Rabattpriset maste vara lagre an ordinarie pris." : "Discount price must be lower than ordinary price.");
       return;
     }
@@ -6516,9 +6547,9 @@ function App() {
       body: JSON.stringify({
         name: serviceName,
         description: serviceDescription,
-        price,
+        priceMinor: Number(priceMinor),
         vatPercent: Number(serviceVatPercent || 25),
-        discountPrice,
+        discountPriceMinor: Number(discountPriceMinor),
         discountLabel: serviceDiscountLabel,
         active: serviceActive
       })
@@ -6541,9 +6572,10 @@ function App() {
     setEditingServiceId(service.id);
     setServiceName(service.name || "");
     setServiceDescription(service.description || "");
-    setServicePrice(String(service.price || 0));
+    setServicePrice(service.priceMinor !== undefined && service.priceMinor !== null ? minorToInputString(service.priceMinor) : String(service.price || 0));
     setServiceVatPercent(String(service.vatPercent ?? 25));
-    setServiceDiscountPrice(service.discountPrice ? String(service.discountPrice) : "");
+    const discMinor = service.discountPriceMinor !== undefined && service.discountPriceMinor !== null ? BigInt(service.discountPriceMinor) : BigInt(service.discountPrice || 0) * 100n;
+    setServiceDiscountPrice(discMinor > 0n ? minorToInputString(discMinor) : "");
     setServiceDiscountLabel(service.discountLabel || "");
     setServiceActive(service.active !== false);
     setServiceMessage("");
@@ -6618,8 +6650,11 @@ function App() {
     const isPaid = status.toLowerCase() === "paid";
     const paymentDate = paymentOverride.paymentDate || paymentDates[id] || new Date().toISOString().slice(0, 10);
     const invoiceToPay = invoices.find((item) => item.id === id);
-    const remainingAmount = invoiceRemainingAmount(invoiceToPay || {});
-    const paidAmount = Number(paymentOverride.paidAmount ?? paymentAmounts[id] ?? remainingAmount);
+    const remainingAmountMinor = invoiceRemainingAmountMinor(invoiceToPay || {});
+    const rawPaidInput = paymentOverride.paidAmount ?? paymentAmounts[id];
+    const paidAmountMinor = rawPaidInput === undefined || rawPaidInput === null || String(rawPaidInput).trim() === ""
+      ? remainingAmountMinor
+      : parseSekInputToMinor(rawPaidInput);
     const paymentReference = paymentOverride.paymentReference || paymentReferences[id] || "";
 
     if (status.toLowerCase() === "sent" && invoiceToPay && !invoiceCanBeMarkedSent(invoiceToPay)) {
@@ -6647,12 +6682,12 @@ function App() {
       return;
     }
 
-    if (isPaid && (!Number.isSafeInteger(paidAmount) || paidAmount <= 0)) {
-      setError(language === "sv" ? "Ange ett positivt betalningsbelopp i hela kronor." : "Enter a positive payment amount in whole SEK.");
+    if (isPaid && (paidAmountMinor === null || paidAmountMinor <= 0n)) {
+      setError(language === "sv" ? "Ange ett positivt betalningsbelopp med hogst 2 decimaler." : "Enter a positive payment amount with at most 2 decimals.");
       return;
     }
 
-    if (isPaid && paidAmount > remainingAmount) {
+    if (isPaid && paidAmountMinor > remainingAmountMinor) {
       setError(language === "sv" ? "Betalt belopp kan inte vara storre an kvar att betala." : "Paid amount cannot be greater than remaining amount.");
       return;
     }
@@ -6670,7 +6705,7 @@ function App() {
         ...(isPaid ? { "Content-Type": "application/json" } : {}),
         Authorization: `Bearer ${token}`
       },
-      body: isPaid ? JSON.stringify({ paymentDate, paidAmount, paymentReference }) : undefined
+      body: isPaid ? JSON.stringify({ paymentDate, paidAmountMinor: Number(paidAmountMinor), paymentReference }) : undefined
     });
 
     const data = await response.json();
@@ -6692,9 +6727,12 @@ function App() {
   async function registerInvoiceRefund(item) {
     setError("");
     const id = item?.id;
-    const refundableAmount = invoiceRefundableAmount(item || {});
+    const refundableAmountMinor = invoiceRefundableAmountMinor(item || {});
     const refundDate = refundDates[id] || new Date().toISOString().slice(0, 10);
-    const refundAmount = Number(refundAmounts[id] ?? refundableAmount);
+    const rawRefundInput = refundAmounts[id];
+    const refundAmountMinor = rawRefundInput === undefined || rawRefundInput === null || String(rawRefundInput).trim() === ""
+      ? refundableAmountMinor
+      : parseSekInputToMinor(rawRefundInput);
     const refundReference = refundReferences[id] || "";
 
     if (!id) {
@@ -6716,12 +6754,12 @@ function App() {
       return;
     }
 
-    if (!Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
-      setError(language === "sv" ? "Ange ett positivt aterbetalningsbelopp i hela kronor." : "Enter a positive refund amount in whole SEK.");
+    if (refundAmountMinor === null || refundAmountMinor <= 0n) {
+      setError(language === "sv" ? "Ange ett positivt aterbetalningsbelopp med hogst 2 decimaler." : "Enter a positive refund amount with at most 2 decimals.");
       return;
     }
 
-    if (refundAmount > refundableAmount) {
+    if (refundAmountMinor > refundableAmountMinor) {
       setError(language === "sv" ? "Aterbetalningsbelopp kan inte vara storre an kvar att aterbetala." : "Refund amount cannot be greater than refundable amount.");
       return;
     }
@@ -6732,7 +6770,7 @@ function App() {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`
       },
-      body: JSON.stringify({ refundDate, refundAmount, refundReference })
+      body: JSON.stringify({ refundDate, refundAmountMinor: Number(refundAmountMinor), refundReference })
     });
     const data = await response.json().catch(() => ({}));
 
@@ -32364,9 +32402,10 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={servicePrice}
                     onChange={(event) => setServicePrice(event.target.value)}
-                    placeholder="2469"
+                    placeholder="2469.50"
                   />
                 </label>
 
@@ -32375,9 +32414,10 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={serviceDiscountPrice}
                     onChange={(event) => setServiceDiscountPrice(event.target.value)}
-                    placeholder="2215"
+                    placeholder="2215.00"
                   />
                 </label>
               </div>
@@ -36312,10 +36352,9 @@ function App() {
                                 {language === "sv" ? "Belopp" : "Amount"}
                                 <input
                                   type="number"
-                                  min="1"
-                                  max={invoiceRefundableAmount(item)}
-                                  step="1"
-                                  value={refundAmounts[item.id] ?? invoiceRefundableAmount(item)}
+                                  min="0.01"
+                                  step="0.01"
+                                  value={refundAmounts[item.id] ?? minorToInputString(invoiceRefundableAmountMinor(item))}
                                   onChange={(event) => setRefundAmounts({ ...refundAmounts, [item.id]: event.target.value })}
                                   disabled={!token}
                                 />
@@ -36380,7 +36419,9 @@ function App() {
                         {language === "sv" ? "Belopp" : "Amount"}
                         <input
                           type="number"
-                          value={paymentAmounts[item.id] ?? invoiceRemainingAmount(item)}
+                          min="0.01"
+                          step="0.01"
+                          value={paymentAmounts[item.id] ?? minorToInputString(invoiceRemainingAmountMinor(item))}
                           onChange={(event) => setPaymentAmounts({ ...paymentAmounts, [item.id]: event.target.value })}
                           disabled={!token || !invoiceCanReceivePayment(item)}
                         />

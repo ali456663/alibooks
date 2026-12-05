@@ -37,7 +37,7 @@ public class ReceivablesReportService {
     List<ReceivablesAgingInvoice> invoices = allInvoices.stream()
         .filter(invoice -> !invoice.isCreditInvoice() && !"DRAFT".equals(invoice.getStatus()))
         .map(invoice -> toAgingInvoice(invoice, asOf, credits.getOrDefault(invoice.getId(), List.of())))
-        .filter(invoice -> invoice.remainingAmount() > 0)
+        .filter(invoice -> invoice.remainingAmountMinor() > 0L)
         .sorted(Comparator
             .comparing((ReceivablesAgingInvoice invoice) -> invoice.dueDate() == null)
             .thenComparing(invoice -> invoice.dueDate() == null ? LocalDate.MAX : invoice.dueDate())
@@ -59,38 +59,43 @@ public class ReceivablesReportService {
         .map(entry -> entry.getValue().toBucket(entry.getKey()))
         .toList();
 
-    int totalOutstanding = reportAmount(invoices.stream().mapToLong(ReceivablesAgingInvoice::remainingAmount).sum());
-    int overdueOutstanding = reportAmount(invoices.stream()
+    long totalOutstandingMinor = invoices.stream().mapToLong(ReceivablesAgingInvoice::remainingAmountMinor).sum();
+    long overdueOutstandingMinor = invoices.stream()
         .filter(invoice -> invoice.daysOverdue() > 0)
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
-    int notDueOutstanding = reportAmount(invoices.stream()
+        .mapToLong(ReceivablesAgingInvoice::remainingAmountMinor)
+        .sum();
+    long notDueOutstandingMinor = invoices.stream()
         .filter(invoice -> invoice.daysOverdue() <= 0 && invoice.dueDate() != null)
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
-    int noDueDateOutstanding = reportAmount(invoices.stream()
+        .mapToLong(ReceivablesAgingInvoice::remainingAmountMinor)
+        .sum();
+    long noDueDateOutstandingMinor = invoices.stream()
         .filter(invoice -> invoice.dueDate() == null)
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
-    int dueSoonOutstanding = reportAmount(invoices.stream()
+        .mapToLong(ReceivablesAgingInvoice::remainingAmountMinor)
+        .sum();
+    long dueSoonOutstandingMinor = invoices.stream()
         .filter(invoice -> invoice.dueDate() != null)
         .filter(invoice -> {
           long daysUntilDue = ChronoUnit.DAYS.between(asOf, invoice.dueDate());
           return daysUntilDue >= 0 && daysUntilDue <= 5;
         })
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
+        .mapToLong(ReceivablesAgingInvoice::remainingAmountMinor)
+        .sum();
 
     return new ReceivablesAgingReport(
         asOf,
         invoices.size(),
-        totalOutstanding,
-        notDueOutstanding,
-        overdueOutstanding,
-        dueSoonOutstanding,
-        noDueDateOutstanding,
+        reportAmount(totalOutstandingMinor / 100L),
+        reportAmount(notDueOutstandingMinor / 100L),
+        reportAmount(overdueOutstandingMinor / 100L),
+        reportAmount(dueSoonOutstandingMinor / 100L),
+        reportAmount(noDueDateOutstandingMinor / 100L),
         buckets,
-        invoices
+        invoices,
+        totalOutstandingMinor,
+        notDueOutstandingMinor,
+        overdueOutstandingMinor,
+        dueSoonOutstandingMinor,
+        noDueDateOutstandingMinor
     );
   }
 
@@ -135,13 +140,16 @@ public class ReceivablesReportService {
         invoice.getInvoiceDate(),
         invoice.getDueDate(),
         balance.paidAmountMinor() > 0 ? "PARTIALLY_PAID" : "SENT",
-        reportWholeKrona(totalAmountMinor, "fakturans totalbelopp"),
-        reportWholeKrona(balance.paidAmountMinor(), "fakturans betalda belopp"),
-        reportWholeKrona(balance.remainingAmountMinor(), "fakturans kvarvarande belopp"),
+        reportAmount(totalAmountMinor / 100L),
+        reportAmount(balance.paidAmountMinor() / 100L),
+        reportAmount(balance.remainingAmountMinor() / 100L),
         Math.max(daysOverdue, 0),
         bucketKey,
         bucketTitle,
-        reminderRecommended
+        reminderRecommended,
+        totalAmountMinor,
+        balance.paidAmountMinor(),
+        balance.remainingAmountMinor()
     );
   }
 
@@ -194,7 +202,7 @@ public class ReceivablesReportService {
   private static class BucketSummary {
     private final String title;
     private int invoiceCount;
-    private long totalRemaining;
+    private long totalRemainingMinor;
     private LocalDate oldestDueDate;
 
     BucketSummary(String title) {
@@ -203,14 +211,14 @@ public class ReceivablesReportService {
 
     void add(ReceivablesAgingInvoice invoice) {
       invoiceCount++;
-      totalRemaining += invoice.remainingAmount();
+      totalRemainingMinor = Math.addExact(totalRemainingMinor, invoice.remainingAmountMinor());
       if (invoice.dueDate() != null && (oldestDueDate == null || invoice.dueDate().isBefore(oldestDueDate))) {
         oldestDueDate = invoice.dueDate();
       }
     }
 
     ReceivablesAgingBucket toBucket(String key) {
-      return new ReceivablesAgingBucket(key, title, invoiceCount, reportAmount(totalRemaining), oldestDueDate);
+      return new ReceivablesAgingBucket(key, title, invoiceCount, reportAmount(totalRemainingMinor / 100L), oldestDueDate, totalRemainingMinor);
     }
   }
 }

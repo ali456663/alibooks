@@ -1,5 +1,6 @@
 package se.cloudshop.product;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -9,6 +10,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 
 @Entity
 @Table(name = "products")
@@ -20,8 +22,10 @@ public class Product {
 
   private String name;
   private String description;
-  private int price;
-  private int discountPrice;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal price = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal discountPrice = BigDecimal.ZERO.setScale(2);
   @Column(name = "price_minor")
   private Long priceMinor;
   @Column(name = "discount_price_minor")
@@ -41,6 +45,14 @@ public class Product {
     this.name = name;
     this.description = description;
     setPrice(price);
+  }
+
+  public static Product ofMinor(String name, String description, long priceMinor) {
+    Product product = new Product();
+    product.name = name;
+    product.description = description;
+    product.setPriceMinor(priceMinor);
+    return product;
   }
 
   public Long getId() {
@@ -64,29 +76,48 @@ public class Product {
   }
 
   public int getPrice() {
-    return price;
+    return wholeKronaTruncated(price);
   }
 
   public void setPrice(int price) {
-    this.price = price;
-    this.priceMinor = toMinorUnits(price, "price");
+    setPriceMinor(toMinorUnits(price, "price"));
   }
 
   public int getDiscountPrice() {
-    return discountPrice;
+    return wholeKronaTruncated(discountPrice);
   }
 
   public void setDiscountPrice(int discountPrice) {
-    this.discountPrice = discountPrice;
-    this.discountPriceMinor = toMinorUnits(discountPrice, "discountPrice");
+    setDiscountPriceMinor(toMinorUnits(discountPrice, "discountPrice"));
   }
 
   public Long getPriceMinor() {
     return priceMinor;
   }
 
+  public void setPriceMinor(Long priceMinor) {
+    this.priceMinor = priceMinor;
+    this.price = priceMinor == null ? BigDecimal.ZERO.setScale(2) : fromMinorUnits(priceMinor);
+  }
+
   public Long getDiscountPriceMinor() {
     return discountPriceMinor;
+  }
+
+  public void setDiscountPriceMinor(Long discountPriceMinor) {
+    long resolved = discountPriceMinor == null ? 0L : discountPriceMinor;
+    this.discountPriceMinor = resolved;
+    this.discountPrice = fromMinorUnits(resolved);
+  }
+
+  @JsonIgnore
+  public long getPriceMinorValue() {
+    return priceMinor == null ? toMinorUnits(price) : priceMinor;
+  }
+
+  @JsonIgnore
+  public long getDiscountPriceMinorValue() {
+    return discountPriceMinor == null ? toMinorUnits(discountPrice) : discountPriceMinor;
   }
 
   public String getCurrencyCode() {
@@ -110,7 +141,12 @@ public class Product {
   }
 
   public int getEffectivePrice() {
-    return discountPrice > 0 ? discountPrice : price;
+    return Math.toIntExact(getEffectivePriceMinor() / 100L);
+  }
+
+  public long getEffectivePriceMinor() {
+    long discount = getDiscountPriceMinorValue();
+    return discount > 0L ? discount : getPriceMinorValue();
   }
 
   public boolean isActive() {
@@ -126,10 +162,38 @@ public class Product {
   @PreUpdate
   void validateMoneyShadow() {
     if (!"SEK".equals(currencyCode)
-        || priceMinor == null || priceMinor != toMinorUnits(price, "price")
-        || discountPriceMinor == null || discountPriceMinor != toMinorUnits(discountPrice, "discountPrice")) {
+        || !matchesMinor(price, priceMinor)
+        || !matchesMinor(discountPrice, discountPriceMinor)) {
       throw new ProductMoneyIntegrityException();
     }
+  }
+
+  private static boolean matchesMinor(BigDecimal amount, Long minor) {
+    if (amount == null || minor == null) {
+      return false;
+    }
+    if (amount.stripTrailingZeros().scale() > 2) {
+      return false;
+    }
+    return amount.compareTo(fromMinorUnits(minor)) == 0;
+  }
+
+  private static BigDecimal fromMinorUnits(long minor) {
+    return BigDecimal.valueOf(minor, 2);
+  }
+
+  private static long toMinorUnits(BigDecimal amount) {
+    if (amount == null) {
+      return 0L;
+    }
+    return amount.movePointRight(2).longValueExact();
+  }
+
+  private static int wholeKronaTruncated(BigDecimal amount) {
+    if (amount == null) {
+      return 0;
+    }
+    return amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   private static long toMinorUnits(int amount, String field) {

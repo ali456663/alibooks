@@ -58,18 +58,21 @@ class OrderTest {
   }
 
   @Test
-  void refusesInvoiceWhenVatContainsOreUntilMinorUnitMigrationIsComplete() {
-    assertThatThrownBy(() -> new Order("Test", new Product("Test", "Test", 1), Instant.now()))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("VAT contains ore")
-        .hasMessageContaining("minor-unit migration");
+  void calculatesExactOreVatWhenProductPriceCreatesOre() {
+    Order small = new Order("Test", new Product("Test", "Test", 1), Instant.now());
+    assertThat(small.getNetAmountMinor()).isEqualTo(100L);
+    assertThat(small.getVatAmountMinor()).isEqualTo(25L);
+    assertThat(small.getTotalAmountMinor()).isEqualTo(125L);
+
+    Order decimal = new Order("Test", Product.ofMinor("Test", "Test", 9_999L), Instant.now());
+    assertThat(decimal.getNetAmountMinor()).isEqualTo(9_999L);
+    assertThat(decimal.getVatAmountMinor()).isEqualTo(2_500L);
+    assertThat(decimal.getTotalAmountMinor()).isEqualTo(12_499L);
   }
 
   @Test
   void rejectsOverflowInQuantityAndTotal() {
-    assertThatThrownBy(() -> new Order("Test", new Product("Test", "Test", 1_000_000_000), Instant.now(), 3))
-        .isInstanceOf(ArithmeticException.class);
-    assertThatThrownBy(() -> new Order("Test", new Product("Test", "Test", 2_000_000_000), Instant.now()))
+    assertThatThrownBy(() -> new Order("Test", Product.ofMinor("Test", "Test", Long.MAX_VALUE / 2), Instant.now(), 3))
         .isInstanceOf(ArithmeticException.class);
   }
 

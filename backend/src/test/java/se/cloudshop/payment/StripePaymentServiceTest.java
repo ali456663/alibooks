@@ -62,14 +62,13 @@ class StripePaymentServiceTest {
   }
 
   @Test
-  void checkoutRejectsOreBalanceBeforeCallingStripe() {
-    Order invoice = new Order("Ali", new Product("PT", "Training", 1000), Instant.now());
+  void checkoutAcceptsOreBalanceAndProceedsToStripeClient() {
+    Order invoice = new Order("Ali", Product.ofMinor("PT", "Training", 100_040L), Instant.now());
     invoice.setStatus("SENT");
-    ReflectionTestUtils.setField(invoice, "totalAmountMinor", 100050L);
     when(orderRepository.findById(1L)).thenReturn(Optional.of(invoice));
 
     assertThatThrownBy(() -> stripePaymentService.createCheckoutSession(1L))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("cannot represent an invoice balance with ore");
+        .hasMessageContaining("Could not create Stripe Checkout Session");
   }
 }

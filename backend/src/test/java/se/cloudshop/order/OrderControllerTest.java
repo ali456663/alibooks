@@ -270,7 +270,7 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("payment is already registered");
 
-    verify(accountingService).createPaymentEntries(sentInvoice, sentInvoice.getInvoiceDate(), 100);
+    verify(accountingService).createPaymentEntriesMinor(sentInvoice, sentInvoice.getInvoiceDate(), 10_000L);
     verify(auditService, never()).record(
         org.mockito.ArgumentMatchers.eq("payment"),
         org.mockito.ArgumentMatchers.eq("invoice"),
@@ -420,7 +420,7 @@ class OrderControllerTest {
         "Bank refund"
     ));
 
-    verify(accountingService).createRefundEntries(creditedInvoice, creditedInvoice.getInvoiceDate(), creditedInvoice.getTotalAmount());
+    verify(accountingService).createRefundEntriesMinor(creditedInvoice, creditedInvoice.getInvoiceDate(), 125_000L);
     verify(orderRepository).save(creditedInvoice);
   }
 
@@ -459,19 +459,24 @@ class OrderControllerTest {
   }
 
   @Test
-  void createCreditInvoiceStopsWhenOriginalMinorShadowContainsOre() {
-    Order original = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
+  void createCreditInvoicePreservesExactOreAmounts() {
+    Order original = new Order("Ali", Product.ofMinor("PT", "Training", 100_040L), java.time.Instant.now());
     original.setStatus("SENT");
     setOrderId(original, 1L);
-    setField(original, "totalAmountMinor", 125050L);
+    original.setInvoiceNumber("F-2026-0001");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(original));
+    when(orderRepository.save(org.mockito.ArgumentMatchers.any(Order.class))).thenAnswer(invocation -> {
+      Order saved = invocation.getArgument(0);
+      if (saved.getId() == null) setOrderId(saved, 2L);
+      return saved;
+    });
 
-    assertThatThrownBy(() -> orderController.createCreditInvoice("Bearer " + authHeaderToken(), 1L))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+    Order credit = orderController.createCreditInvoice("Bearer " + authHeaderToken(), 1L);
 
-    verify(orderRepository, never()).save(org.mockito.ArgumentMatchers.any(Order.class));
-    verify(accountingService, never()).createCreditInvoiceEntries(org.mockito.ArgumentMatchers.any(Order.class));
+    assertThat(credit.getNetAmountMinor()).isEqualTo(-100_040L);
+    assertThat(credit.getVatAmountMinor()).isEqualTo(-25_010L);
+    assertThat(credit.getTotalAmountMinor()).isEqualTo(-125_050L);
+    verify(accountingService).createCreditInvoiceEntries(credit);
   }
 
   private String authHeaderToken() {

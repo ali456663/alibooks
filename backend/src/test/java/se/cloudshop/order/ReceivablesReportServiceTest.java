@@ -76,15 +76,19 @@ class ReceivablesReportServiceTest {
   }
 
   @Test
-  void stopsWhenReceivableContainsOreLegacyReportCannotRepresent() {
+  void reportsExactOreBalancesInReceivablesAgingReport() {
     Order order = invoice(1L, "F-ORE", new Product("Test", "Test", 1000), LocalDate.of(2026, 4, 10), "SENT");
-    org.springframework.test.util.ReflectionTestUtils.setField(order, "totalAmountMinor", 12550L);
+    order.setAmountsMinor(10_040L, 2_510L, 12_550L);
     when(orderRepository.findAll()).thenReturn(List.of(order));
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 10)))
-        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    ReceivablesAgingReport report = receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 10));
+
+    assertThat(report.invoiceCount()).isEqualTo(1);
+    assertThat(report.totalOutstandingMinor()).isEqualTo(12_550L);
+    assertThat(report.invoices()).singleElement().satisfies(row -> {
+      assertThat(row.totalAmountMinor()).isEqualTo(12_550L);
+      assertThat(row.remainingAmountMinor()).isEqualTo(12_550L);
+    });
   }
 
   @Test
