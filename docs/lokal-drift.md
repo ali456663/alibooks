@@ -141,6 +141,8 @@ skriftligen bekrafta:
 - Avrundning HALF_UP per ruta i momsdeklarationen.
 - Fakturamoms avrundas HALF_UP en gang per faktura.
 
+Fardigt underlag att skicka: [underlag-redovisningskonsult.md](underlag-redovisningskonsult.md).
+
 ## Begransningar
 
 - Datorn ar en enda punkt for fel. Den krypterade andra kopian ar darfor
