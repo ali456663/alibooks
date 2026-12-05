@@ -418,10 +418,14 @@ ar lost i avsnittet "Steg 4: bankrader och bankavstamning" nedan.
   (`kronorFromMinor`), kostnaden delas i netto och moms bara nar delningen ar
   exakt pa oret (`exactOreTaxInclusiveSplit`), annars kravs manuell kontroll.
   Ingen moms avrundas i granssnittet.
-- Kundbetalningar fran bankraden ar fortfarande hela kronor (kundfakturor ar
-  nasta steg). En inbetalning med oren nekas i frontend och backend med ett
-  tydligt meddelande; beloppet avrundas aldrig.
-- SIE-importen stoppar fortfarande pa oren (`wholeSekFromMinor`).
+- Kundbetalningar fran bankraden tas sedan steget kundfakturor i oren och
+  jamfors mot kvar att betala i oren; beloppet avrundas aldrig.
+- SIE-import (2026-12-05): ett tvaradigt SIE-verifikat med oren bokfors med
+  exakt belopp. Balansen kontrolleras i oren och beloppet skickas som kronor
+  med hogst tva decimaler fran samma oren (`kronorFromMinor`); backend nekar
+  fler an tva decimaler. Databastest: 100,01 med underlag ger 10001 oren i
+  debet och kredit, 100,001 nekas med 400. Flerradiga SIE-verifikat kraver
+  fortfarande manuell hantering (oforandrat).
 
 ### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
 

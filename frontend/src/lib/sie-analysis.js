@@ -25,7 +25,6 @@ export function analyzeSieText(text = "") {
       simpleManualImport: currentVoucher.transactionsList.length === 2
         && differenceMinor === 0n
         && !currentVoucher.unsupportedTransactions
-        && currentVoucher.transactionsList.every((row) => BigInt(row.amountMinor) % 100n === 0n)
         && currentVoucher.transactionsList.some((line) => line.debit > 0)
         && currentVoucher.transactionsList.some((line) => line.credit > 0)
     });

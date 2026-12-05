@@ -487,6 +487,29 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void sieVoucherWithOreIsBookedExactlyWithDocument() {
+    // Same request shape as the SIE import in the frontend: kronor with ore as a JSON number.
+    String request = "{\"voucherDate\":\"" + LocalDate.now()
+        + "\",\"description\":\"Bokio SIE test.se: A 1\",\"debitAccountNumber\":\"1930\","
+        + "\"creditAccountNumber\":\"2018\",\"amount\":100.01}";
+    MockMultipartFile document = new MockMultipartFile("file", "sie.pdf", "application/pdf",
+        "%PDF-1.4\nSIE ore".getBytes(StandardCharsets.UTF_8));
+
+    var entries = voucherEvidenceController.createManualVoucher(authorization, request, document);
+    String voucherNumber = entries.getFirst().getVoucherNumber();
+
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE voucher_number = ? "
+        + "AND account_number = '1930'", Long.class, voucherNumber)).isEqualTo(10001L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE voucher_number = ? "
+        + "AND account_number = '2018'", Long.class, voucherNumber)).isEqualTo(10001L);
+
+    String tooPrecise = request.replace("100.01", "100.001");
+    assertThatThrownBy(() -> voucherEvidenceController.createManualVoucher(authorization, tooPrecise, document))
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+  }
+
+  @Test
   void manualVoucherDocumentIsAtomicArchivedAndImmutable() {
     String request = "{\"voucherDate\":\"" + LocalDate.now()
         + "\",\"description\":\"Evidence integration test\",\"debitAccountNumber\":\"1930\","

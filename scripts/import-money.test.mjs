@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseWholeSekInput, parseSekMinor, wholeSekFromMinor, bankRowAmount, verifiedSieLines } from "../frontend/src/lib/import-money.js";
+import { parseWholeSekInput, parseSekMinor, bankRowAmount, verifiedSieLines } from "../frontend/src/lib/import-money.js";
 import { parseBankCsv } from "../frontend/src/lib/bank-csv.js";
 import { analyzeSieText } from "../frontend/src/lib/sie-analysis.js";
 
@@ -16,10 +16,6 @@ test("whole SEK form input never rounds decimals", () => {
   assert.equal(parseWholeSekInput("1250,50"), null);
   assert.equal(parseWholeSekInput("1250.50"), null);
   assert.equal(parseWholeSekInput("2147483648"), null);
-});
-test("whole-SEK boundary refuses positive and negative ore", () => {
-  assert.equal(wholeSekFromMinor(-10000n), -100);
-  for (const amount of [1n, -1n, 123456n, -123456n]) assert.throws(() => wholeSekFromMinor(amount), /oren/);
 });
 test("bank rows keep ore exactly since step 4", () => {
   assert.equal(bankRowAmount(["-123,40"], { amountIndex: 0, creditIndex: -1, debitIndex: -1 }), -123.4);
@@ -58,14 +54,19 @@ test("quoted decimal field keeps ore exactly", () => {
 });
 
 const sie = (debit, credit, tag = "TRANS", date = "20260901") => `#VER "A" "1" ${date} "Test"\n{\n#${tag} 1930 {} ${debit}\n#TRANS 3000 {} ${credit}\n}`;
-test("SIE preview preserves ore, serializes, but cannot book it", () => {
+test("SIE voucher with ore is booked with the exact ore amount", () => {
   const analysis = analyzeSieText(sie("100.01", "-100.01"));
   const voucher = JSON.parse(JSON.stringify(analysis)).previewVouchers[0];
   assert.equal(voucher.transactionsList[0].amountMinor, "10001");
   assert.equal(voucher.transactionsList[0].debit, 100.01);
-  assert.equal(voucher.simpleManualImport, false);
+  assert.equal(voucher.simpleManualImport, true);
   assert.equal(analysis.unbalancedVouchers, 0);
-  assert.throws(() => verifiedSieLines(voucher), /oren/);
+  const lines = verifiedSieLines(voucher);
+  assert.equal(lines.amount, 100.01);
+  assert.equal(lines.amountMinor, 10001n);
+  assert.equal(JSON.stringify({ amount: lines.amount }), '{"amount":100.01}');
+  assert.equal(lines.debitLine.account, "1930");
+  assert.equal(lines.creditLine.account, "3000");
 });
 test("one ore imbalance cannot pass as balanced", () => {
   const analysis = analyzeSieText(sie("100.01", "-100"));

@@ -24,12 +24,6 @@ export function parseSekMinor(value) {
   return negative ? -minor : minor;
 }
 
-export function wholeSekFromMinor(minor) {
-  if (minor % 100n !== 0n) throw new Error("Importen innehaller oren. Bokforing stoppad tills AliBooks har fullt ore-stod; belopp avrundas inte.");
-  if (minor > LIMIT * 100n || minor < -LIMIT * 100n) throw new Error("Beloppet overskrider AliBooks nuvarande beloppsgrans.");
-  return Number(minor / 100n);
-}
-
 // Bank rows hold ore since step 4: the amount is exact kronor with at most two
 // decimals, taken from the exact ore so it never drifts from the file.
 export function kronorFromMinor(minor) {
@@ -60,13 +54,16 @@ export function verifiedSieLines(voucher) {
   const amounts = voucher.transactionsList.map(row => {
     const minor = parseSekMinor(row.sourceAmount);
     if (minor.toString() !== row.amountMinor) throw new Error("SIE-beloppet stammer inte med originalanalysen.");
-    const amount = wholeSekFromMinor(minor);
+    const amount = kronorFromMinor(minor);
     if (row.debit !== Math.max(amount, 0) || row.credit !== Math.max(-amount, 0)) {
       throw new Error("SIE-raderna stammer inte med originalbeloppen.");
     }
-    return amount;
+    return minor;
   });
-  if (amounts[0] === 0 || amounts[0] !== -amounts[1]) throw new Error("SIE-verifikatet balanserar inte exakt.");
-  return { debitLine: voucher.transactionsList[amounts[0] > 0 ? 0 : 1],
-    creditLine: voucher.transactionsList[amounts[0] < 0 ? 0 : 1], amount: Math.abs(amounts[0]) };
+  // Balance is checked in exact ore; the amount sent is kronor with at most two
+  // decimals taken from those ore, so the backend books exactly the file's amount.
+  if (amounts[0] === 0n || amounts[0] !== -amounts[1]) throw new Error("SIE-verifikatet balanserar inte exakt.");
+  const absMinor = amounts[0] < 0n ? -amounts[0] : amounts[0];
+  return { debitLine: voucher.transactionsList[amounts[0] > 0n ? 0 : 1],
+    creditLine: voucher.transactionsList[amounts[0] < 0n ? 0 : 1], amount: kronorFromMinor(absMinor), amountMinor: absMinor };
 }
