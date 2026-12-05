@@ -95,4 +95,27 @@ class JournalMoneyIntegrityTest {
       assertThat(row.getDebitMinorValue()).isEqualTo((long) value * 100L);
     }
   }
+
+  @Test
+  void minorFactoryPreservesExactOreAcrossCallbacksAndHash() {
+    JournalEntry row = JournalEntry.ofMinor(null, new Account("1510", "Kundfordringar"), "F-1",
+        125050L, 0L, "Faktura med oren", LocalDate.of(2026, 6, 8));
+    String hash = row.getIntegrityHash();
+    row.prepareMoneyForInsert();
+    row.validatePersistedMoney();
+    assertThat(row.getDebitAmount()).isEqualByComparingTo("1250.50");
+    assertThat(row.getCreditAmount()).isEqualByComparingTo("0.00");
+    assertThat(row.getDebitMinorValue()).isEqualTo(125050L);
+    assertThat(row.getCreditMinorValue()).isZero();
+    assertThat(row.getIntegrityHash()).isEqualTo(hash);
+  }
+
+  @Test
+  void subOreScaleInDecimalAmountIsRejected() {
+    JournalEntry row = JournalEntry.ofMinor(null, new Account("1510", "Kundfordringar"), "F-1",
+        125050L, 0L, "Faktura", LocalDate.of(2026, 6, 8));
+    ReflectionTestUtils.setField(row, "debit", new java.math.BigDecimal("12.345"));
+    assertThatThrownBy(row::validatePersistedMoney).isInstanceOf(JournalMoneyIntegrityException.class);
+    assertThatThrownBy(row::prepareMoneyForInsert).isInstanceOf(JournalMoneyIntegrityException.class);
+  }
 }

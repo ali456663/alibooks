@@ -1132,3 +1132,9 @@ CREATE TABLE IF NOT EXISTS money_migration_runs (run_id uuid PRIMARY KEY, migrat
 CREATE TABLE IF NOT EXISTS money_migration_checks (migration_key varchar(128) NOT NULL, check_name varchar(128) NOT NULL, run_id uuid, status varchar(32) NOT NULL, row_count bigint NOT NULL DEFAULT 0, issue_count bigint NOT NULL DEFAULT 0, details text, checked_at timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (migration_key, check_name));
 -- 548
 ALTER TABLE money_migration_checks ADD COLUMN IF NOT EXISTS run_id uuid;
+-- 549
+ALTER TABLE journal_entries ALTER COLUMN debit TYPE numeric(19, 2) USING debit::numeric(19, 2);
+-- 550
+ALTER TABLE journal_entries ALTER COLUMN credit TYPE numeric(19, 2) USING credit::numeric(19, 2);
+-- 551
+INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('journal-entry-minor-v2', 'whole-sek-journal', 'ore-numeric-journal') ON CONFLICT (migration_key) DO NOTHING;

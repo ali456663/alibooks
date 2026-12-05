@@ -11,6 +11,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -46,8 +47,10 @@ public class JournalEntry {
   private String accountNumber;
   private String accountName;
   private String voucherNumber;
-  private int debit;
-  private int credit;
+  @jakarta.persistence.Column(name = "debit", nullable = false, precision = 19, scale = 2)
+  private BigDecimal debit = BigDecimal.ZERO.setScale(2);
+  @jakarta.persistence.Column(name = "credit", nullable = false, precision = 19, scale = 2)
+  private BigDecimal credit = BigDecimal.ZERO.setScale(2);
   @jakarta.persistence.Column(name = "debit_minor")
   private Long debitMinor;
   @jakarta.persistence.Column(name = "credit_minor")
@@ -75,19 +78,32 @@ public class JournalEntry {
   }
 
   public JournalEntry(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account, String voucherNumber, int debit, int credit, String description, LocalDate voucherDate) {
+    this(invoice, expense, supplierInvoice, account, voucherNumber,
+        toMinorUnits(debit, "debit"), toMinorUnits(credit, "credit"), description, voucherDate, true);
+  }
+
+  private JournalEntry(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account, String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate, boolean minorUnits) {
     this.invoice = invoice;
     this.expense = expense;
     this.supplierInvoice = supplierInvoice;
     this.accountNumber = account.getNumber();
     this.accountName = account.getName();
     this.voucherNumber = voucherNumber;
-    this.debit = debit;
-    this.credit = credit;
-    this.debitMinor = toMinorUnits(debit, "debit");
-    this.creditMinor = toMinorUnits(credit, "credit");
+    this.debit = BigDecimal.valueOf(debitMinor, 2);
+    this.credit = BigDecimal.valueOf(creditMinor, 2);
+    this.debitMinor = debitMinor;
+    this.creditMinor = creditMinor;
     this.description = description;
     this.voucherDate = voucherDate == null ? LocalDate.now() : voucherDate;
     this.createdAt = Instant.now();
+  }
+
+  public static JournalEntry ofMinor(Order invoice, Account account, String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
+    return ofMinor(invoice, null, null, account, voucherNumber, debitMinor, creditMinor, description, voucherDate);
+  }
+
+  public static JournalEntry ofMinor(Order invoice, Expense expense, SupplierInvoice supplierInvoice, Account account, String voucherNumber, long debitMinor, long creditMinor, String description, LocalDate voucherDate) {
+    return new JournalEntry(invoice, expense, supplierInvoice, account, voucherNumber, debitMinor, creditMinor, description, voucherDate, true);
   }
 
   public Long getId() {
@@ -149,10 +165,20 @@ public class JournalEntry {
   }
 
   public int getDebit() {
-    return debit;
+    return debit == null ? 0 : debit.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public int getCredit() {
+    return credit == null ? 0 : credit.divideToIntegralValue(BigDecimal.ONE).intValueExact();
+  }
+
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  public BigDecimal getDebitAmount() {
+    return debit;
+  }
+
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  public BigDecimal getCreditAmount() {
     return credit;
   }
 
@@ -361,7 +387,7 @@ public class JournalEntry {
   }
 
   /**
-   * Legacy whole-krona columns remain authoritative during the staged migration.
+   * Numeric(19,2) debit/credit and bigint minor columns must always agree exactly.
    * Validate persisted values without repairing them during reads or unrelated updates.
    */
   @PostLoad
@@ -390,7 +416,10 @@ public class JournalEntry {
   }
 
   private void validateMoneySides() {
-    if (!"SEK".equals(currencyCode) || debit < 0 || credit < 0 || (debit > 0 && credit > 0)) {
+    if (!"SEK".equals(currencyCode)
+        || debit == null || credit == null
+        || debit.signum() < 0 || credit.signum() < 0
+        || (debit.signum() > 0 && credit.signum() > 0)) {
       throw new JournalMoneyIntegrityException();
     }
   }
@@ -400,6 +429,17 @@ public class JournalEntry {
       return Math.multiplyExact((long) amount, 100L);
     } catch (ArithmeticException exception) {
       throw new IllegalArgumentException("Journal entry " + field + " is outside the supported money range.", exception);
+    }
+  }
+
+  private static long toMinorUnits(BigDecimal amount, String field) {
+    if (amount == null) {
+      throw new JournalMoneyIntegrityException();
+    }
+    try {
+      return amount.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      throw new JournalMoneyIntegrityException();
     }
   }
 

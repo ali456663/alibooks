@@ -20,7 +20,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1a | Frontend laser resultat- och balansrapport fran `/v2/...` och visar oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
 | 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok visas fran `/v2/...`. | Klart pa branch `feat/ore-steg1-rapporter`. |
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
-| 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | En verifikation med oren kan sparas, balanseras och lasas efter restore. |
+| 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart i kod pa branch `feat/ore-steg1-rapporter` (PostgreSQL restore-drill kor i Steg 5). |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Varje flode bokfor oren exakt; `WholeKronaMath.exactRatio` behovs inte langre. |
 | 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | API-kontrakt i oren for alla skrivvagar. |
 | 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | `readyForAuthoritativeCutover=true` och go-live-beslutet uppdaterat. |
@@ -73,3 +73,16 @@ stoppa de rapporter som annu raknar i hela kronor.
   stoppar SIE-kvittot (`exportReady=false`).
 - Enhetstester med oresbelopp (`1250,50 SEK`, `1000,40 SEK`, `250,10 SEK` samt
   1-ores differens) verifierar alla rapporter och SIE-exporten.
+
+## Steg 2: vad som andrats
+
+- `db/migrations/001_startup_schema_patch.sql` och `DatabaseSchemaPatch.java`
+  migrerar `journal_entries.debit` och `journal_entries.credit` idempotent till
+  `numeric(19, 2)` (migrationsmarkor `journal-entry-minor-v2`).
+- `JournalEntry` lagrar nu `debit` och `credit` som `BigDecimal(19, 2)`,
+  exponerar `JournalEntry.ofMinor(...)` for exakta `long` oren och avvisar
+  sub-ore-decimaler samt motstridiga `debit_minor`/`credit_minor`-par.
+- `MoneyMigrationVerifier` tillater nu exakta oren kolumnvis for
+  `journal_entries.debit` och `journal_entries.credit`, medan ovriga tabeller
+  fortsatt kraver hela kronor tills steg 3-4 och `API_MINOR_UNIT_AUTHORITATIVE`
+  ar fortsatt `false`.

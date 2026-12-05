@@ -102,8 +102,8 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new MoneyColumn("vat_filings", "output_vat", "output_vat_minor"),
       new MoneyColumn("vat_filings", "input_vat", "input_vat_minor"),
       new MoneyColumn("vat_filings", "vat_to_pay", "vat_to_pay_minor"),
-      new MoneyColumn("journal_entries", "debit", "debit_minor"),
-      new MoneyColumn("journal_entries", "credit", "credit_minor"),
+      new MoneyColumn("journal_entries", "debit", "debit_minor", true),
+      new MoneyColumn("journal_entries", "credit", "credit_minor", true),
       new MoneyColumn("owner_transactions", "amount", "amount_minor"),
       new MoneyColumn("audit_events", "amount", "amount_minor")
   );
@@ -193,7 +193,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
           + " WHERE " + column.legacyColumn() + " IS NOT NULL AND " + column.minorColumn()
           + " IS NOT NULL AND " + column.minorColumn() + " <> ROUND(CAST(" + column.legacyColumn()
           + " AS numeric) * " + minorUnitFactor + ", 0)");
-      long fractionalLegacy = API_MINOR_UNIT_AUTHORITATIVE ? 0L
+      long fractionalLegacy = (API_MINOR_UNIT_AUTHORITATIVE || column.allowFractionalOre()) ? 0L
           : count("SELECT COUNT(*) FROM " + column.table() + " WHERE " + column.legacyColumn()
               + " IS NOT NULL AND CAST(" + column.legacyColumn() + " AS numeric) "
               + "<> TRUNC(CAST(" + column.legacyColumn() + " AS numeric))");
@@ -723,7 +723,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
         , runId, MIGRATION_KEY, table, field, issueCode, "currency_code must be SEK", CURRENCY);
   }
 
-  private record MoneyColumn(String table, String legacyColumn, String minorColumn) {
+  private record MoneyColumn(String table, String legacyColumn, String minorColumn, boolean allowFractionalOre) {
+    private MoneyColumn(String table, String legacyColumn, String minorColumn) {
+      this(table, legacyColumn, minorColumn, false);
+    }
   }
 
   private record RequiredTrigger(String table, String name, String function, int eventMask, boolean deferred) {

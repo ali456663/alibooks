@@ -1356,9 +1356,10 @@ public class AccountingService {
     long credit = 0;
     for (JournalEntry entry : entries) {
       if (!"SEK".equals(entry.getCurrencyCode()) || entry.getDebitMinor() == null
-          || entry.getCreditMinor() == null || entry.getDebit() < 0 || entry.getCredit() < 0
-          || entry.getDebitMinor() != (long) entry.getDebit() * 100
-          || entry.getCreditMinor() != (long) entry.getCredit() * 100
+          || entry.getCreditMinor() == null || entry.getDebitAmount() == null || entry.getCreditAmount() == null
+          || entry.getDebitAmount().signum() < 0 || entry.getCreditAmount().signum() < 0
+          || entry.getDebitMinor() != entry.getDebitAmount().movePointRight(2).longValueExact()
+          || entry.getCreditMinor() != entry.getCreditAmount().movePointRight(2).longValueExact()
           || entry.getDebitMinor() < 0 || entry.getCreditMinor() < 0
           || (entry.getDebitMinor() > 0 && entry.getCreditMinor() > 0)) {
         return false;
