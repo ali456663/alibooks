@@ -26,6 +26,7 @@
     "check:ci-handoff": "node ../scripts/ci-handoff-check.mjs",
     "check:post-push": "node ../scripts/post-push-verification-check.mjs",
     "check:docs": "node ../scripts/docs-consistency-check.mjs",
+    "check:drift": "node ../scripts/drift-config-check.mjs",
     "check:docker": "node ../scripts/docker-config-check.mjs",
     "check:data-safety": "node ../scripts/data-safety-check.mjs",
     "check:dependencies": "node ../scripts/dependency-risk-check.mjs",

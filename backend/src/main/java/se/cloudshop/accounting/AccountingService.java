@@ -599,6 +599,8 @@ public class AccountingService {
     if (request.debitAccountNumber().equals(request.creditAccountNumber())) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debit and credit account must be different.");
     }
+    requireBookableAccount(request.debitAccountNumber());
+    requireBookableAccount(request.creditAccountNumber());
 
     LocalDate voucherDate = request.voucherDate();
     requireUnlockedAccountingDate(voucherDate);
@@ -637,6 +639,8 @@ public class AccountingService {
     if (transaction.getDebitAccount().equals(transaction.getCreditAccount())) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debit and credit account must be different.");
     }
+    requireBookableAccount(transaction.getDebitAccount());
+    requireBookableAccount(transaction.getCreditAccount());
 
     if ("booked".equals(transaction.getStatus()) || (transaction.getVoucherNumber() != null && !transaction.getVoucherNumber().isBlank())) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Owner transaction is already booked.");
@@ -3363,6 +3367,14 @@ public class AccountingService {
         });
   }
 
+  /** A user-entered account must exist in the chart of accounts: a missing one is the user's error, not the server's. */
+  private void requireBookableAccount(String number) {
+    if (accountRepository.findByNumber(number).isEmpty()) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+          "Konto " + number + " finns inte i kontoplanen.");
+    }
+  }
+
   private Account account(String number) {
     return accountRepository.findByNumber(number)
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Account " + number + " is missing."));
@@ -3382,6 +3394,7 @@ public class AccountingService {
       if (line.accountNumber() == null || line.accountNumber().isBlank()) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, label + " line " + rowNumber + " needs an account.");
       }
+      requireBookableAccount(line.accountNumber());
 
       long debit = line.debit() == null ? 0 : requestMinor(line.debit(), label + " line " + rowNumber + " debit");
       long credit = line.credit() == null ? 0 : requestMinor(line.credit(), label + " line " + rowNumber + " credit");

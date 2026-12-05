@@ -806,6 +806,27 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void unknownAccountIsRejectedAsUserErrorWithoutConsumingAVoucherNumber() {
+    long rowsBefore = jdbc.queryForObject("SELECT count(*) FROM journal_entries", Long.class);
+    assertThatThrownBy(() -> accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(),
+        "Unknown account", "1930", "9999", 125)))
+        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class, error -> {
+          assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+          assertThat(error.getReason()).contains("9999");
+        });
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_entries", Long.class)).isEqualTo(rowsBefore);
+
+    var next = accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(),
+        "Known accounts", "1930", "2018", 125));
+    var previous = jdbc.queryForList("SELECT DISTINCT voucher_number FROM journal_entries WHERE voucher_number LIKE 'M%' "
+        + "AND voucher_number <> ?", String.class, next.getFirst().getVoucherNumber());
+    long nextSequence = Long.parseLong(next.getFirst().getVoucherNumber().replaceAll("\\D", ""));
+    long highestBefore = previous.stream().mapToLong(number -> Long.parseLong(number.replaceAll("\\D", "")))
+        .max().orElse(0L);
+    assertThat(nextSequence).isEqualTo(highestBefore + 1);
+  }
+
+  @Test
   void postedJournalRowsRejectSqlMutationAndDeletionButAcceptLaterEvidence() {
     var entries = accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(),
         "Immutable voucher", "1930", "2018", 125));

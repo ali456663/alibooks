@@ -128,7 +128,9 @@ git pull
 sh scripts/drift-start.sh
 ```
 
-Ta alltid en backup fore en uppdatering. Databasvolymen (`alibooks-drift_books_db`)
+`drift-start.sh` tar sjalv en verifierad backup innan en ny version startas,
+och startar inte den nya versionen om backupen misslyckas. Ta alltid en backup
+fore en uppdatering. Databasvolymen (`alibooks-drift_books_db`)
 och datamappen ror aldrig av en uppdatering. Kor aldrig
 `docker compose -f docker-compose.drift.yml down -v`: `-v` raderar bockerna.
 
@@ -149,3 +151,7 @@ Fardigt underlag att skicka: [underlag-redovisningskonsult.md](underlag-redovisn
   obligatorisk, inte valfri.
 - Anvand diskkryptering (BitLocker) pa datorn.
 - Appen ar inte natad fran internet. Det ar avsiktligt.
+- Momsrapporten tacker inrikes forsaljning (25, 12 och 6 procent) och
+  ingaende moms. EU-handel, export, import, momsfri forsaljning och omvand
+  skattskyldighet stods inte. Har verksamheten sadana affarer ska de
+  hanteras utanfor AliBooks tills vidare.

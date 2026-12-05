@@ -50,6 +50,19 @@ if [ ! -f "$ENV_FILE" ]; then
   echo "Without it the encrypted off-site backups cannot be opened."
 fi
 
+# A new version can change the database schema: take a verified backup of the
+# books first, while the old version is still the one that wrote them.
+HEAD_FILE=".drift-last-started"
+CURRENT_HEAD="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ "$FIRST_RUN" = "false" ] && [ -f "$HEAD_FILE" ] && [ "$(cat "$HEAD_FILE")" != "$CURRENT_HEAD" ] \
+  && [ -n "$($COMPOSE ps -q db 2>/dev/null)" ]; then
+  echo "New AliBooks version: taking a verified backup before starting it..."
+  sh scripts/drift-backup.sh || {
+    echo "The backup failed, so the new version was not started. The old version is still running."
+    exit 1
+  }
+fi
+
 $COMPOSE up -d --build
 
 printf "Waiting for the backend"
@@ -66,6 +79,7 @@ until curl -fsS http://127.0.0.1:3000/health >/dev/null 2>&1; do
   sleep 2
 done
 echo
+printf '%s\n' "$CURRENT_HEAD" > "$HEAD_FILE"
 echo "AliBooks is running: http://localhost:5157"
 if [ "$FIRST_RUN" = "true" ]; then
   echo "Create the owner account now and turn on MFA. The one-time registration key is"

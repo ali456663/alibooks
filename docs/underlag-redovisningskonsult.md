@@ -39,6 +39,11 @@ Exempel: ruta 10 = 1 000,50 -> 1 001. Ruta 48 = 200,49 -> 200. Ruta 49 = 801.
 Alternativet ar att stryka oren (alltid avrunda nedat). Det ar en rad att
 andra i systemet.
 
+Observera: enligt en sekundarkalla (FAR Online, sammanfattning av Skatteverkets
+vagledning) ska beloppen i deklarationen anges i hela kronor med oren
+**strukna**, inte avrundade. Om det stammer ska AliBooks andras till att stryka
+oren. Vi har inte kunnat lasa Skatteverkets egen sida for att bekrafta detta.
+
 **Vilken regel ska galla?**  Halva uppat / Stryk oren / Annan: ______
 
 ## Fraga 3: Moms pa kundfakturor
@@ -47,6 +52,15 @@ Momsen pa en kundfaktura raknas pa fakturans summa och avrundas **en gang
 per faktura** till hela oren, halva uppat. Den avrundas inte per rad.
 
 **Ar det godtagbart?**  Ja / Nej, gor sa har: ______
+
+## Fraga 4: Momsrapportens omfattning
+
+AliBooks momsrapport tar med inrikes forsaljning med 25, 12 och 6 procent moms
+(ruta 05 och rutorna 10-12) och ingaende moms (ruta 48). Momsfri forsaljning,
+EU-handel, export, import och omvand skattskyldighet (rutorna 20-24, 30-42 och 50)
+stods inte, och kontoplanen saknar konton for dem.
+
+**Racker det for verksamheten?**  Ja / Nej, behover ocksa: ______
 
 ## Bekraftelse
 

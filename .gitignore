@@ -32,3 +32,4 @@ backups/
 
 # Local drift logs (scripts/drift-schedule-backup.ps1)
 logs/
+.drift-last-started

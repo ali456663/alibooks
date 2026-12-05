@@ -38,6 +38,7 @@ const frontendSteps = [
   ["check:dependencies", "Check dependency risk"],
   ["check:data-safety", "Check destructive data safety"],
   ["check:docker", "Check Docker config"],
+  ["check:drift", "Check local production drift config"],
   ["check:prod", "Check production readiness"],
   ["check:env-go-live", "Check go-live environment variables"],
   ["check:go-live-risks", "Check go-live risk register"],

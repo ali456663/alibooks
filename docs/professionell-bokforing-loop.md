@@ -152,9 +152,15 @@ Det ar byggt for att fanga render-krascher som vanliga builden inte alltid ser.
   och underlag i databasen, arkivering i sju ar (BFN), systemdokumentation och
   behandlingshistorik. Se [systemdokumentation](systemdokumentation-bokforing.md).
 - Kvar innan riktiga bokforingsdata (kan inte goras fran utvecklingsmiljon):
-  1. Driftmiljo (EC2/RDS) med MFA for agarkontot.
+  1. Driftmiljo med MFA for agarkontot: lokal drift pa egen dator
+     ([lokal-drift.md](lokal-drift.md)) eller AWS (se PR med `docs/driftmiljo-aws.md`).
   2. Sju dygn i foljd med felfria fullkontroller i produktion.
-  3. Restore-repetition mot en farsk produktionskopia.
+  3. Restore-repetition mot en farsk produktionskopia (`scripts/drift-backup.sh`
+     gor den vid varje backup i lokal drift).
   4. Skriftligt besked fran redovisningskonsult: konto 3740 for
      oresutjamning, avrundning av momsdeklarationens rutor (halva uppat per
      ruta), fakturamoms avrundad till hela oren en gang per faktura.
+     Se [underlaget till konsulten](underlag-redovisningskonsult.md), som ocksa
+     tar upp momsrapportens omfattning (bara inrikes moms).
+- Manuella verifikat och agartransaktioner med ett konto som inte finns i
+  kontoplanen avvisas med 400 och forbrukar inget verifikationsnummer.
