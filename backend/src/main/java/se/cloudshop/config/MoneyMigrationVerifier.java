@@ -49,7 +49,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new RequiredTrigger("supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_operational_money_integrity"),
       new RequiredTrigger("supplier_invoice_payments", "supplier_invoice_payments_money_shadow_sync", "sync_supplier_payment_shadow_fields"),
       new RequiredTrigger("expenses", "expenses_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("expenses", "a_expenses_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("expenses", "a_expenses_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("card_purchases", "card_purchases_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("card_purchases", "a_card_purchases_money_integrity_guard", "guard_operational_money_integrity"),
       new RequiredTrigger("stripe_payouts", "stripe_payouts_money_shadow_sync", "sync_money_shadow_fields"),
@@ -89,9 +89,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new MoneyColumn("supplier_invoices", "net_amount", "net_amount_minor"),
       new MoneyColumn("supplier_invoices", "paid_amount", "paid_amount_minor"),
       new MoneyColumn("supplier_invoice_payments", "amount", "amount_minor"),
-      new MoneyColumn("expenses", "net_amount", "net_amount_minor"),
-      new MoneyColumn("expenses", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("expenses", "total_amount", "total_amount_minor"),
+      // numeric(19,2) since step 4 of the ore migration: receipts keep exact ore.
+      new MoneyColumn("expenses", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("expenses", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("expenses", "total_amount", "total_amount_minor", true),
       new MoneyColumn("card_purchases", "net_amount", "net_amount_minor"),
       new MoneyColumn("card_purchases", "vat_amount", "vat_amount_minor"),
       new MoneyColumn("card_purchases", "total_amount", "total_amount_minor"),
@@ -113,6 +114,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       "expenses", "card_purchases", "stripe_payouts", "bank_reconciliation_entries",
       "vat_filings", "supplier_invoice_payments", "journal_entries", "owner_transactions",
       "audit_events");
+  // Tables whose kronor columns are numeric(19,2) and may hold ore.
+  private static final List<NumericTable> NUMERIC_TABLES = List.of(
+      new NumericTable("journal_entries", List.of("debit", "credit")),
+      new NumericTable("expenses", List.of("net_amount", "vat_amount", "total_amount")));
   private static final List<String> REQUIRED_CHECK_NAMES = requiredCheckNames();
 
   private final JdbcTemplate jdbcTemplate;
@@ -219,18 +224,22 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       }
     }
 
-    // Ore in journal_entries are only exact if the kronor columns really are
-    // numeric(19,2); an integer column would have rejected them and a wider scale
-    // could hold values the ore shadow cannot.
-    long journalColumnsWithWrongType = count("SELECT COUNT(*) FROM information_schema.columns "
-        + "WHERE table_schema = current_schema() AND table_name = 'journal_entries' "
-        + "AND column_name IN ('debit', 'credit') AND (data_type <> 'numeric' "
-        + "OR numeric_precision IS DISTINCT FROM 19 OR numeric_scale IS DISTINCT FROM 2)");
-    issueCount = Math.addExact(issueCount, journalColumnsWithWrongType);
-    recordCheck(runId, "schema:journal_entries.numeric", 2, journalColumnsWithWrongType,
-        "journal_entries.debit and credit must be numeric(19,2)");
-    if (journalColumnsWithWrongType > 0) {
-      failures.add("journal_entries.debit/credit must be numeric(19,2); run db/migrations/001_startup_schema_patch.sql");
+    // Ore in journal_entries and expenses are only exact if the kronor columns
+    // really are numeric(19,2); an integer column would have rejected them and a
+    // wider scale could hold values the ore shadow cannot.
+    for (NumericTable numericTable : NUMERIC_TABLES) {
+      String columnList = String.join(", ", numericTable.columns().stream().map(name -> "'" + name + "'").toList());
+      long wrongType = count("SELECT COUNT(*) FROM information_schema.columns "
+          + "WHERE table_schema = current_schema() AND table_name = '" + numericTable.table() + "' "
+          + "AND column_name IN (" + columnList + ") AND (data_type <> 'numeric' "
+          + "OR numeric_precision IS DISTINCT FROM 19 OR numeric_scale IS DISTINCT FROM 2)");
+      issueCount = Math.addExact(issueCount, wrongType);
+      recordCheck(runId, "schema:" + numericTable.table() + ".numeric", numericTable.columns().size(), wrongType,
+          numericTable.table() + "." + String.join("/", numericTable.columns()) + " must be numeric(19,2)");
+      if (wrongType > 0) {
+        failures.add(numericTable.table() + "." + String.join("/", numericTable.columns())
+            + " must be numeric(19,2); run db/migrations/001_startup_schema_patch.sql");
+      }
     }
 
     recordCheck(runId, "legacy:whole-krona", checkedRows, fractionalLegacyIssues,
@@ -463,7 +472,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'product-money-guard-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'journal-entry-numeric-v1')",
+            + "WHERE migration_key = 'journal-entry-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'expense-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -491,7 +502,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       names.add("shadow:" + column.table() + "." + column.legacyColumn());
     }
     names.add("legacy:whole-krona");
-    names.add("schema:journal_entries.numeric");
+    for (NumericTable numericTable : NUMERIC_TABLES) {
+      names.add("schema:" + numericTable.table() + ".numeric");
+    }
     for (String table : MONEY_TABLES) {
       names.add("currency:" + table);
     }
@@ -561,6 +574,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
 
   private static List<String> triggerArguments(RequiredTrigger trigger) {
     if (!"guard_operational_money_integrity".equals(trigger.function())
+        && !"guard_decimal_money_integrity".equals(trigger.function())
         && !"guard_customer_order_money_integrity".equals(trigger.function())) {
       return List.of();
     }
@@ -613,6 +627,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "WHERE migration_key = 'customer-order-exact-v1') "
               + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
               + "WHERE migration_key = 'product-money-guard-v1') "
+              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+              + "WHERE migration_key = 'journal-entry-numeric-v1') "
+              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+              + "WHERE migration_key = 'expense-numeric-v1') "
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {
@@ -739,6 +757,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
         + "SELECT ?, ?, ?, CAST(id AS varchar), ?, ?, NULL, currency_code, ? FROM " + table
         + " WHERE currency_code IS NULL OR currency_code <> ? "
         , runId, MIGRATION_KEY, table, field, issueCode, "currency_code must be SEK", CURRENCY);
+  }
+
+  private record NumericTable(String table, List<String> columns) {
   }
 
   private record MoneyColumn(String table, String legacyColumn, String minorColumn, boolean oreAllowed) {

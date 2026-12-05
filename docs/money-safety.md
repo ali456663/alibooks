@@ -554,6 +554,17 @@ Manuella verifikat, flerradiga verifikat och ingaende balans tar emot hogst
 tva decimaler; fler decimaler avvisas med 400 och avrundas aldrig. Rattelser,
 makuleringar och arsbokslut kopierar oren exakt.
 
+## Kostnader lagras i oren (2026-12-05)
+
+Steg 4 i [oremigreringen](ore-migrering-plan.md) borjar med kostnaderna:
+`expenses.net_amount`, `vat_amount` och `total_amount` ar `numeric(19,2)`
+(`expense-numeric-v1`). Databasvakten `guard_decimal_money_integrity` tillater
+tva decimaler men kraver att oreskuggan ar exakt beloppet * 100; verifieraren
+kontrollerar typen (`schema:expenses.numeric`). `POST /expenses` nekar fler an
+tva decimaler med 400. Bankimporten har kvar hela kronor, sa en kostnad med
+oren kan inte kopplas till en bankrad. Ovriga affarsdokument ar fortfarande
+hela kronor.
+
 ## Fakturakalla och omstart (2026-10-12)
 
 Produktpriser och kundfakturor normaliseras och backfylls nu bara fore den

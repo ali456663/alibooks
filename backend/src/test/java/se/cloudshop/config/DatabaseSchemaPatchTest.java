@@ -106,9 +106,12 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate, times(1)).execute(contains("CREATE TABLE IF NOT EXISTS money_migration_checks"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_issues ADD COLUMN IF NOT EXISTS run_id"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_checks ADD COLUMN IF NOT EXISTS run_id"));
-    verify(jdbcTemplate, times(17)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(18)).execute(contains("INSERT INTO money_migration_ledger"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE journal_entries ALTER COLUMN debit TYPE numeric(19,2) USING CAST(debit AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('journal-entry-numeric-v1', 'whole-krona', 'numeric-19-2')"));
+    verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE expenses ALTER COLUMN net_amount TYPE numeric(19,2) USING CAST(net_amount AS numeric(19,2))"));
+    verify(jdbcTemplate, times(1)).execute(contains("VALUES ('expense-numeric-v1', 'whole-krona', 'numeric-19-2')"));
+    verify(jdbcTemplate, times(1)).execute(contains("FUNCTION guard_decimal_money_integrity('net_amount', 'net_amount_minor'"));
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("UPDATE products SET ")
             || statement.startsWith("UPDATE customer_orders SET "))
@@ -165,7 +168,14 @@ class DatabaseSchemaPatchTest {
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("CREATE TRIGGER a_")
             && statement.contains("EXECUTE FUNCTION guard_operational_money_integrity("))
-        .hasSize(8)
+        .hasSize(7)
         .allMatch(statement -> statement.contains("BEFORE INSERT OR UPDATE"));
+    // Expenses hold ore since step 4 and use the two-decimal guard instead.
+    org.assertj.core.api.Assertions.assertThat(statements)
+        .filteredOn(statement -> statement.startsWith("CREATE TRIGGER a_")
+            && statement.contains("EXECUTE FUNCTION guard_decimal_money_integrity("))
+        .containsExactly("CREATE TRIGGER a_expenses_money_integrity_guard BEFORE INSERT OR UPDATE ON expenses FOR EACH ROW "
+            + "EXECUTE FUNCTION guard_decimal_money_integrity('net_amount', 'net_amount_minor', 'vat_amount', "
+            + "'vat_amount_minor', 'total_amount', 'total_amount_minor')");
   }
 }

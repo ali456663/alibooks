@@ -197,6 +197,14 @@ class CloudShopApplicationIT {
     registry.add("stripe.webhook-secret", () -> "integration-only-signing-secret");
   }
 
+  // create-drop drops journal_entries when the context closes, but the voucher
+  // registry is created by the schema patch and survives. A voucher left by the
+  // last test would then be an orphan and block the next run's startup check.
+  @org.junit.jupiter.api.AfterEach
+  void clearVoucherRegistry() {
+    jdbc.execute("TRUNCATE journal_voucher_registry");
+  }
+
   @BeforeEach
   void prepare() {
     reset(audit, invoiceEmails);
@@ -1598,6 +1606,38 @@ class CloudShopApplicationIT {
         LocalDate.now(), "Failure test", "1930", "2018", 100)))
         .isInstanceOf(RuntimeException.class);
     assertThat(journal.count()).isZero();
+  }
+
+  @Test
+  void expenseWithOreIsStoredAsNumericAndBookedExactlyInTheDatabase() {
+    se.cloudshop.expense.Expense expense = expenses.createExpense(authorization, new CreateExpenseRequest(
+        LocalDate.now(), "Ore receipt", new BigDecimal("98.72"), new BigDecimal("24.68"), "5420", "1930", null));
+
+    var stored = jdbc.queryForMap("SELECT net_amount, vat_amount, total_amount, net_amount_minor, vat_amount_minor, "
+        + "total_amount_minor FROM expenses WHERE id = ?", expense.getId());
+    assertThat((BigDecimal) stored.get("net_amount")).isEqualByComparingTo("98.72");
+    assertThat((BigDecimal) stored.get("vat_amount")).isEqualByComparingTo("24.68");
+    assertThat((BigDecimal) stored.get("total_amount")).isEqualByComparingTo("123.40");
+    assertThat(((Number) stored.get("total_amount_minor")).longValue()).isEqualTo(12_340L);
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'expenses' "
+        + "AND column_name = 'net_amount'", String.class)).isEqualTo("numeric:19:2");
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '5420'",
+        Long.class, expense.getId())).isEqualTo(9_872L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '2641'",
+        Long.class, expense.getId())).isEqualTo(2_468L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '1930'",
+        Long.class, expense.getId())).isEqualTo(12_340L);
+    assertThat(expenses.getExpenses(authorization).stream()
+        .filter(row -> row.getId().equals(expense.getId())).findFirst().orElseThrow().getTotalAmount())
+        .isEqualByComparingTo("123.40");
+
+    // The database guard refuses an ore shadow that contradicts the kronor amount.
+    assertThatThrownBy(() -> jdbc.update("UPDATE expenses SET net_amount_minor = 9873 WHERE id = ?", expense.getId()))
+        .hasMessageContaining("Invalid operational money values");
+    assertThatThrownBy(() -> expenses.createExpense(authorization, new CreateExpenseRequest(
+        LocalDate.now(), "Sub-ore", new BigDecimal("1.001"), BigDecimal.ZERO, "5420", "1930", null)))
+        .hasMessageContaining("at most two decimals");
   }
 
   @Test

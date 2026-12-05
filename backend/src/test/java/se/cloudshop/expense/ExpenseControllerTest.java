@@ -62,6 +62,56 @@ class ExpenseControllerTest {
   }
 
   @Test
+  void expenseWithOreIsStoredAndAuditedExactly() {
+    when(expenseRepository.save(any(Expense.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+    Expense expense = expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+        LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.72"), new java.math.BigDecimal("24.68"),
+        "5420", "1930", null));
+
+    assertThat(expense.getNetAmount()).isEqualByComparingTo("98.72");
+    assertThat(expense.getVatAmount()).isEqualByComparingTo("24.68");
+    assertThat(expense.getTotalAmount()).isEqualByComparingTo("123.40");
+    assertThat(expense.getNetAmountMinor()).isEqualTo(9872L);
+    assertThat(expense.getVatAmountMinor()).isEqualTo(2468L);
+    assertThat(expense.getTotalAmountMinor()).isEqualTo(12340L);
+    verify(accountingService).createExpenseEntries(expense);
+    // The audit column holds whole kronor; the exact total is in the message.
+    verify(auditService).record(eq("expense"), eq("expense"), any(), eq("created"), eq("Kaffe"),
+        eq("Expense created and booked (exact total 123.40 SEK)"), eq(123), any());
+  }
+
+  @Test
+  void expenseWithMoreThanTwoDecimalsIsRefused() {
+    assertThatThrownBy(() -> expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+        LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.725"), java.math.BigDecimal.ZERO,
+        "5420", "1930", null)))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("Net amount must have at most two decimals");
+    verify(expenseRepository, never()).save(any(Expense.class));
+  }
+
+  @Test
+  void expenseWithOreCannotMatchAWholeKronaBankRow() {
+    assertThatThrownBy(() -> expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+        LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.72"), new java.math.BigDecimal("24.68"),
+        "5420", "1930", new se.cloudshop.bank.BankImportRow("row-1", LocalDate.of(2026, 7, 1), "Kaffe", "ref", -123))))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("Bank import rows are whole kronor");
+    verify(expenseRepository, never()).save(any(Expense.class));
+  }
+
+  @Test
+  void expenseEntityRejectsSubOreAmountsInsteadOfRounding() {
+    Expense expense = Expense.ofMinor(LocalDate.of(2026, 7, 1), "Kaffe", 9872, 2468, "5420", "1930");
+    assertThat(expense.getTotalAmountMinorValue()).isEqualTo(12340L);
+    org.springframework.test.util.ReflectionTestUtils.setField(expense, "netAmount", new java.math.BigDecimal("98.725"));
+    assertThatThrownBy(expense::synchronizeMinorUnits)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("whole number of ore");
+  }
+
+  @Test
   void uploadReceiptRejectsReplacingArchivedReceipt() {
     Expense expense = new Expense(LocalDate.of(2026, 7, 1), "Software", 1000, 250, "5420", "1930");
     expense.setReceipt("old.pdf", "application/pdf", "uploads/receipts/old.pdf", "abc123", Instant.now());

@@ -8,6 +8,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -21,9 +22,13 @@ public class Expense {
 
   private LocalDate expenseDate;
   private String description;
-  private int netAmount;
-  private int vatAmount;
-  private int totalAmount;
+  // numeric(19,2) since step 4 of the ore migration; always equal to the ore shadow / 100.
+  @jakarta.persistence.Column(name = "net_amount", precision = 19, scale = 2)
+  private BigDecimal netAmount = BigDecimal.ZERO.setScale(2);
+  @jakarta.persistence.Column(name = "vat_amount", precision = 19, scale = 2)
+  private BigDecimal vatAmount = BigDecimal.ZERO.setScale(2);
+  @jakarta.persistence.Column(name = "total_amount", precision = 19, scale = 2)
+  private BigDecimal totalAmount = BigDecimal.ZERO.setScale(2);
   @jakarta.persistence.Column(name = "net_amount_minor")
   private Long netAmountMinor;
   @jakarta.persistence.Column(name = "vat_amount_minor")
@@ -44,18 +49,37 @@ public class Expense {
   public Expense() {
   }
 
+  /** Whole-krona amounts; kept for callers that have no ore (card purchases, tests). */
   public Expense(LocalDate expenseDate, String description, int netAmount, int vatAmount, String category, String paidFrom) {
+    this(expenseDate, description, Math.multiplyExact((long) netAmount, 100L),
+        Math.multiplyExact((long) vatAmount, 100L), category, paidFrom, true);
+  }
+
+  private Expense(LocalDate expenseDate, String description, long netMinor, long vatMinor, String category, String paidFrom,
+      boolean exact) {
+    long totalMinor;
+    try {
+      totalMinor = Math.addExact(netMinor, vatMinor);
+    } catch (ArithmeticException exception) {
+      throw new IllegalArgumentException("Expense totalAmount is outside the supported money range.", exception);
+    }
     this.expenseDate = expenseDate;
     this.description = description;
-    this.netAmount = netAmount;
-    this.vatAmount = vatAmount;
-    this.totalAmount = Math.addExact(netAmount, vatAmount);
-    this.netAmountMinor = toMinorUnits(this.netAmount, "netAmount");
-    this.vatAmountMinor = toMinorUnits(this.vatAmount, "vatAmount");
-    this.totalAmountMinor = toMinorUnits(this.totalAmount, "totalAmount");
+    this.netAmountMinor = netMinor;
+    this.vatAmountMinor = vatMinor;
+    this.totalAmountMinor = totalMinor;
+    this.netAmount = BigDecimal.valueOf(netMinor, 2);
+    this.vatAmount = BigDecimal.valueOf(vatMinor, 2);
+    this.totalAmount = BigDecimal.valueOf(totalMinor, 2);
     this.category = category;
     this.paidFrom = paidFrom;
     this.createdAt = Instant.now();
+  }
+
+  /** Amounts in ore. The total is always net + VAT, exactly. */
+  public static Expense ofMinor(LocalDate expenseDate, String description, long netMinor, long vatMinor, String category,
+      String paidFrom) {
+    return new Expense(expenseDate, description, netMinor, vatMinor, category, paidFrom, true);
   }
 
   public Long getId() {
@@ -70,15 +94,16 @@ public class Expense {
     return description;
   }
 
-  public int getNetAmount() {
+  /** Net amount in kronor with two decimals, equal to {@link #getNetAmountMinor()} / 100. */
+  public BigDecimal getNetAmount() {
     return netAmount;
   }
 
-  public int getVatAmount() {
+  public BigDecimal getVatAmount() {
     return vatAmount;
   }
 
-  public int getTotalAmount() {
+  public BigDecimal getTotalAmount() {
     return totalAmount;
   }
 
@@ -166,12 +191,16 @@ public class Expense {
   }
 
   /**
-   * The whole-krona columns remain authoritative while the minor-unit migration is staged.
-   * This keeps older rows and direct legacy imports compatible without losing the new shadow data.
+   * The kronor columns (numeric(19,2)) are authoritative and the ore shadows must
+   * equal them * 100. Older rows without shadows get them from the kronor amount;
+   * a contradiction is never repaired here (the database guard and the money
+   * verifier block it).
    */
   @PostLoad
   void synchronizeMinorUnitShadowsFromLegacy() {
-    synchronizeMinorUnits();
+    if (netAmountMinor == null) netAmountMinor = toMinorUnits(netAmount, "netAmount");
+    if (vatAmountMinor == null) vatAmountMinor = toMinorUnits(vatAmount, "vatAmount");
+    if (totalAmountMinor == null) totalAmountMinor = toMinorUnits(totalAmount, "totalAmount");
   }
 
   @PrePersist
@@ -182,15 +211,19 @@ public class Expense {
     totalAmountMinor = toMinorUnits(totalAmount, "totalAmount");
   }
 
-  private static long toMinorUnits(int amount, String field) {
+  // Exact: more than two decimals or a value outside the long range is refused, never rounded.
+  private static long toMinorUnits(BigDecimal amount, String field) {
+    if (amount == null) {
+      throw new IllegalArgumentException("Expense " + field + " is required.");
+    }
     try {
-      return Math.multiplyExact((long) amount, 100L);
+      return amount.movePointRight(2).longValueExact();
     } catch (ArithmeticException exception) {
-      throw new IllegalArgumentException("Expense " + field + " is outside the supported money range.", exception);
+      throw new IllegalArgumentException("Expense " + field + " must be a whole number of ore within the supported range.", exception);
     }
   }
 
-  private static long minorValue(Long shadow, int legacyAmount, String field) {
+  private static long minorValue(Long shadow, BigDecimal legacyAmount, String field) {
     return shadow == null ? toMinorUnits(legacyAmount, field) : shadow;
   }
 }

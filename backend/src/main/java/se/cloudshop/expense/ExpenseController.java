@@ -38,6 +38,7 @@ import se.cloudshop.auth.AuthHeader;
 @RestController
 public class ExpenseController {
 
+  private static final long MAX_TOTAL_MINOR = Integer.MAX_VALUE * 100L;
   private static final Path RECEIPT_DIRECTORY = Path.of("uploads", "receipts");
   private static final List<String> ALLOWED_RECEIPT_CONTENT_TYPES = List.of(
       "application/pdf",
@@ -86,40 +87,47 @@ public class ExpenseController {
     if (request.expenseDate() == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expense date is required.");
     }
+    long netMinor = requestMinor(request.netAmount(), "Net amount");
+    long vatMinor = requestMinor(request.vatAmount(), "VAT amount");
+    if (netMinor <= 0) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Net amount must be greater than zero.");
+    }
+    if (vatMinor < 0) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VAT amount must not be negative.");
+    }
+    // Same ceiling as before (Integer.MAX_VALUE kronor), now counted in ore.
+    if (netMinor > MAX_TOTAL_MINOR - vatMinor) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expense total exceeds the supported limit.");
+    }
+    long totalMinor = netMinor + vatMinor;
     if (request.bankRow() != null) {
       if (!"1930".equals(request.paidFrom())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bank import must use account 1930.");
-      bankImport.reserve(request.bankRow(), request.expenseDate(), -((long) request.netAmount() + request.vatAmount()));
+      // Imported bank rows still carry whole kronor; an amount with ore cannot match one.
+      if (totalMinor % 100 != 0) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bank import rows are whole kronor; the expense total must match the bank row exactly.");
+      }
+      bankImport.reserve(request.bankRow(), request.expenseDate(), -(totalMinor / 100));
     }
 
     if (request.description() == null || request.description().isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Description is required.");
     }
 
-    if (request.netAmount() <= 0) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Net amount must be greater than zero.");
-    }
-    if (request.vatAmount() < 0) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VAT amount must not be negative.");
-    }
-    if ((long) request.netAmount() + request.vatAmount() > Integer.MAX_VALUE) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expense total exceeds the supported limit.");
-    }
-
     LocalDate expenseDate = request.expenseDate();
     accountingService.requireUnlockedAccountingDate(expenseDate);
 
-    Expense expense = expenseRepository.save(new Expense(
+    Expense expense = expenseRepository.save(Expense.ofMinor(
         expenseDate,
         request.description(),
-        request.netAmount(),
-        request.vatAmount(),
+        netMinor,
+        vatMinor,
         request.category() == null || request.category().isBlank() ? "5420" : request.category(),
         request.paidFrom() == null || request.paidFrom().isBlank() ? "1930" : request.paidFrom()
     ));
 
     var bankEntry = accountingService.createExpenseEntries(expense);
-    auditService.record("expense", "expense", expense.getId(), "created", expense.getDescription(), "Expense created and booked",
-        wholeKrona(expense.getTotalAmountMinor(), expense.getTotalAmount(), "kostnadens totalbelopp"), authorizationHeader);
+    auditService.record("expense", "expense", expense.getId(), "created", expense.getDescription(), "Expense created and booked" + exactAmountNote(expense),
+        auditAmount(expense), authorizationHeader);
     if (request.bankRow() != null) bankImport.record(request.bankRow(), "expense", "Expense " + expense.getId(), bankEntry, authorizationHeader);
     return expense;
   }
@@ -186,8 +194,8 @@ public class ExpenseController {
 
       expense.setReceipt(originalFilename, detectedContentType, target.toString(), receiptSha256, Instant.now());
       Expense savedExpense = expenseRepository.save(expense);
-      auditService.record("expense", "expense", savedExpense.getId(), "receipt_uploaded", savedExpense.getReceiptFileName(), "Receipt uploaded. SHA-256: " + receiptSha256,
-          wholeKrona(savedExpense.getTotalAmountMinor(), savedExpense.getTotalAmount(), "kostnadens totalbelopp"), authorizationHeader);
+      auditService.record("expense", "expense", savedExpense.getId(), "receipt_uploaded", savedExpense.getReceiptFileName(), "Receipt uploaded. SHA-256: " + receiptSha256 + exactAmountNote(savedExpense),
+          auditAmount(savedExpense), authorizationHeader);
       return savedExpense;
     } catch (IOException exception) {
       deleteReceiptFileAfterFailedUpload(target);
@@ -207,25 +215,31 @@ public class ExpenseController {
     }
   }
 
-  private int wholeKrona(Long amountMinor, int legacyAmount, String field) {
-    long valueMinor;
+  private static long requestMinor(java.math.BigDecimal amount, String field) {
+    if (amount == null) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " is required.");
+    }
     try {
-      valueMinor = amountMinor == null ? Math.multiplyExact((long) legacyAmount, 100L) : amountMinor;
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " ligger utanför det belopp som bokföringen kan representera.");
+      return se.cloudshop.money.OreMath.toMinor(amount);
+    } catch (IllegalArgumentException | ArithmeticException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " must have at most two decimals.");
     }
-    if (valueMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " innehåller ören som bokföringen inte kan representera.");
-    }
-    long wholeKrona = valueMinor / 100L;
-    if (wholeKrona < Integer.MIN_VALUE || wholeKrona > Integer.MAX_VALUE) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " ligger utanför det belopp som bokföringen kan representera.");
-    }
-    return (int) wholeKrona;
   }
+
+  /**
+   * The audit log's amount column holds whole kronor. An expense with ore is logged
+   * rounded there (the declaration rounding rule), and its exact total is written in
+   * the message by {@link #exactAmountNote}.
+   */
+  private static int auditAmount(Expense expense) {
+    return Math.toIntExact(se.cloudshop.money.OreMath.declaredKronor(expense.getTotalAmountMinorValue()));
+  }
+
+  private static String exactAmountNote(Expense expense) {
+    long totalMinor = expense.getTotalAmountMinorValue();
+    return totalMinor % 100 == 0 ? "" : " (exact total " + se.cloudshop.money.ReportMoney.text(totalMinor) + " SEK)";
+  }
+
 
   @PostMapping("/expenses/receipt-hashes/repair")
   public ReceiptHashRepairResult repairReceiptHashes(
@@ -285,7 +299,7 @@ public class ExpenseController {
             "receipt_hash_repaired",
             savedExpense.getReceiptFileName(),
             "Receipt SHA-256 repaired from archived file. SHA-256: " + receiptSha256,
-            wholeKrona(savedExpense.getTotalAmountMinor(), savedExpense.getTotalAmount(), "kostnadens totalbelopp"),
+            auditAmount(savedExpense),
             authorizationHeader
         );
       } catch (IOException | InvalidPathException exception) {

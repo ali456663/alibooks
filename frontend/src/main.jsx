@@ -5,7 +5,7 @@ import AnimatedGlowingSearchBar from "./components/ui/AnimatedGlowingSearchBar.j
 import HeroErrorBoundary from "./components/ui/hero-error-boundary.jsx";
 import { readReportResponse } from "./lib/report-response.js";
 import { formatMinorAmount } from "./lib/minor-money.js";
-import { addMoney, formatKronor, normalizeJournalEntries } from "./lib/journal-money.js";
+import { addMoney, formatKronor, normalizeJournalEntries, toMinor } from "./lib/journal-money.js";
 import SubledgerControl from "./components/ui/SubledgerControl.jsx";
 import BankJournalLink from "./components/ui/BankJournalLink.jsx";
 import { parseWholeSekInput, verifiedSieLines } from "./lib/import-money.js";
@@ -5852,16 +5852,21 @@ function App() {
     event.preventDefault();
     setError("");
 
-    const netAmount = Number(expenseNetAmount);
-    const vatAmount = Number(expenseVatAmount);
-    if (!Number.isSafeInteger(netAmount) || netAmount <= 0
-        || !Number.isSafeInteger(vatAmount) || vatAmount < 0
-        || netAmount + vatAmount > 2147483647) {
+    // Kronor with at most two decimals (ore); a comma is accepted as decimal sign.
+    const oreAmountPattern = /^\d+(\.\d{1,2})?$/;
+    const netText = String(expenseNetAmount).trim().replace(",", ".");
+    const vatText = String(expenseVatAmount || "0").trim().replace(",", ".");
+    const validFormat = oreAmountPattern.test(netText) && oreAmountPattern.test(vatText);
+    const netMinor = validFormat ? toMinor(netText) : 0;
+    const vatMinor = validFormat ? toMinor(vatText) : 0;
+    if (!validFormat || netMinor <= 0 || vatMinor < 0 || netMinor + vatMinor > 214748364700) {
       setError(language === "sv"
-        ? "Kostnaden kunde inte sparas. Denna version kraver hela kronor: belopp over noll, moms minst noll och totalt hogst 2147483647 kr. Belopp med oren stods inte annu."
-        : "Expense not saved. This version requires whole SEK: positive net amount, nonnegative VAT and a total at most 2147483647 SEK. Fractional amounts are not supported yet.");
+        ? "Kostnaden kunde inte sparas. Ange belopp i kronor med hogst tva decimaler: netto over noll, moms minst noll och totalt hogst 2147483647 kr."
+        : "Expense not saved. Enter SEK with at most two decimals: positive net amount, nonnegative VAT and a total at most 2147483647 SEK.");
       return;
     }
+    const netAmount = netMinor / 100;
+    const vatAmount = vatMinor / 100;
 
     if (expenseDateIsLocked) {
       setError(lockedAccountingMessage(expenseDate));
@@ -7387,9 +7392,9 @@ function App() {
       `${t.description}: ${expense.description || "-"}`,
       `${t.category}: ${expenseCategoryLabel(expense.category)}`,
       `${language === "sv" ? "Betalat fran" : "Paid from"}: ${paymentSourceLabel(expense.paidFrom, language)}`,
-      `${t.net}: ${expense.netAmount || 0} SEK`,
-      `${t.vat}: ${expense.vatAmount || 0} SEK`,
-      `${t.total}: ${expense.totalAmount || 0} SEK`,
+      `${t.net}: ${formatKronor(expense.netAmount || 0, language)}`,
+      `${t.vat}: ${formatKronor(expense.vatAmount || 0, language)}`,
+      `${t.total}: ${formatKronor(expense.totalAmount || 0, language)}`,
       `${t.receipt}: ${expenseHasReceipt(expense) ? (expense.receiptFileName || (language === "sv" ? "Sparat" : "Saved")) : (language === "sv" ? "Saknas" : "Missing")}`,
       `${language === "sv" ? "Underlagskod SHA-256" : "Evidence SHA-256"}: ${expense.receiptSha256 || "-"}`,
       `${language === "sv" ? "Uppladdat" : "Uploaded"}: ${expense.receiptUploadedAt ? formatDateTime(expense.receiptUploadedAt) : "-"}`
@@ -14863,8 +14868,8 @@ function App() {
   const recentVatFilings = vatFilings.slice(0, 6);
   const revenueNet = invoices.reduce((sum, item) => sum + invoiceNetAmount(item), 0);
   const revenueTotal = invoices.reduce((sum, item) => sum + invoiceTotalAmount(item), 0);
-  const expenseNet = expenses.reduce((sum, item) => sum + (item.netAmount || 0), 0);
-  const expenseTotal = expenses.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
+  const expenseNet = addMoney(...expenses.map((item) => item.netAmount || 0));
+  const expenseTotal = addMoney(...expenses.map((item) => item.totalAmount || 0));
   const profitNet = revenueNet - expenseNet;
   const todayInput = dateInputString(new Date());
   const cashflowEndDate = addDaysInputString(todayInput, cashflowHorizonDays);
@@ -16072,13 +16077,13 @@ function App() {
     }
     return true;
   }).sort((first, second) => new Date(second.expenseDate || 0) - new Date(first.expenseDate || 0));
-  const filteredExpenseNet = filteredExpenses.reduce((sum, item) => sum + (item.netAmount || 0), 0);
-  const filteredExpenseTotal = filteredExpenses.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
-  const filteredExpenseVat = filteredExpenses.reduce((sum, item) => sum + (item.vatAmount || 0), 0);
+  const filteredExpenseNet = addMoney(...filteredExpenses.map((item) => item.netAmount || 0));
+  const filteredExpenseTotal = addMoney(...filteredExpenses.map((item) => item.totalAmount || 0));
+  const filteredExpenseVat = addMoney(...filteredExpenses.map((item) => item.vatAmount || 0));
   const filteredExpensesWithReceipt = filteredExpenses.filter((expense) => expenseHasReceipt(expense));
   const filteredExpensesMissingReceipt = filteredExpenses.filter((expense) => !expenseHasReceipt(expense));
-  const filteredReceiptTotal = filteredExpensesWithReceipt.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
-  const filteredMissingReceiptTotal = filteredExpensesMissingReceipt.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
+  const filteredReceiptTotal = addMoney(...filteredExpensesWithReceipt.map((item) => item.totalAmount || 0));
+  const filteredMissingReceiptTotal = addMoney(...filteredExpensesMissingReceipt.map((item) => item.totalAmount || 0));
   const bokioImportReviewCount = bokioImportQueue.filter((row) => row.status === "review").length;
   const bokioImportReadyCount = bokioImportQueue.filter((row) => row.status === "ready").length;
   const bokioImportImportedCount = bokioImportQueue.filter((row) => row.status === "imported").length;
@@ -16098,9 +16103,9 @@ function App() {
     }
 
     groups[key].count += 1;
-    groups[key].net += expense.netAmount || 0;
-    groups[key].vat += expense.vatAmount || 0;
-    groups[key].total += expense.totalAmount || 0;
+    groups[key].net = addMoney(groups[key].net, expense.netAmount || 0);
+    groups[key].vat = addMoney(groups[key].vat, expense.vatAmount || 0);
+    groups[key].total = addMoney(groups[key].total, expense.totalAmount || 0);
 
     return groups;
   }, {})).sort((first, second) => second.total - first.total);
@@ -18665,7 +18670,7 @@ function App() {
       areaLabel: language === "sv" ? "Underlag" : "Receipts",
       title: language === "sv" ? "Kostnad saknar underlag" : "Expense missing receipt",
       detail: expense.description || expenseCategoryLabel(expense.category),
-      reference: `${expense.expenseDate || "-"} - ${expense.totalAmount || 0} SEK`,
+      reference: `${expense.expenseDate || "-"} - ${formatKronor(expense.totalAmount || 0, language)}`,
       action: () => {
         setActiveView("uploaded");
         setExpenseSearch(expense.description || "");
@@ -18755,8 +18760,8 @@ function App() {
   const overpaidInvoiceIssues = invoices.filter((item) => invoicePaidAmount(item) > invoiceTotalAmount(item));
   const negativeInvoiceIssues = invoices.filter((item) => invoiceNetAmount(item) < 0 || invoiceVatAmount(item) < 0 || invoiceTotalAmount(item) < 0);
   const expenseTotalMismatchIssues = expenses.filter((expense) => {
-    const expectedTotal = Number(expense.netAmount || 0) + Number(expense.vatAmount || 0);
-    return Math.abs(Number(expense.totalAmount || 0) - expectedTotal) > 1;
+    // Ore are exact: net + VAT must equal the total to the ore.
+    return toMinor(expense.totalAmount || 0) !== toMinor(expense.netAmount || 0) + toMinor(expense.vatAmount || 0);
   });
   const negativeExpenseIssues = expenses.filter((expense) => Number(expense.netAmount || 0) < 0 || Number(expense.vatAmount || 0) < 0 || Number(expense.totalAmount || 0) < 0);
   const payrollNegativeIssues = payrollDrafts.filter((draft) => {
@@ -18854,7 +18859,7 @@ function App() {
       area: "expenses",
       areaLabel: language === "sv" ? "Kostnader" : "Expenses",
       title: language === "sv" ? "Kostnad total matchar inte netto + moms" : "Expense total does not match net + VAT",
-      detail: `${expense.netAmount || 0} + ${expense.vatAmount || 0} != ${expense.totalAmount || 0} SEK`,
+      detail: `${formatKronor(expense.netAmount || 0, language)} + ${formatKronor(expense.vatAmount || 0, language)} != ${formatKronor(expense.totalAmount || 0, language)}`,
       reference: expense.description || expenseCategoryLabel(expense.category),
       action: () => {
         setActiveView("payments");
@@ -18867,7 +18872,7 @@ function App() {
       area: "expenses",
       areaLabel: language === "sv" ? "Kostnader" : "Expenses",
       title: language === "sv" ? "Kostnad har negativt belopp" : "Expense has a negative amount",
-      detail: `${expense.description || expenseCategoryLabel(expense.category)} - ${expense.totalAmount || 0} SEK`,
+      detail: `${expense.description || expenseCategoryLabel(expense.category)} - ${formatKronor(expense.totalAmount || 0, language)}`,
       reference: expense.expenseDate || "",
       action: () => {
         setActiveView("payments");
@@ -26600,7 +26605,7 @@ function App() {
     status: "critical",
     priorityLabel: "P1",
     title: expense.description || expenseCategoryLabel(expense.category),
-    detail: `${expense.expenseDate || expense.date || "-"} - ${expense.totalAmount || 0} SEK`,
+    detail: `${expense.expenseDate || expense.date || "-"} - ${formatKronor(expense.totalAmount || 0, language)}`,
     actionLabel: language === "sv" ? "Ladda upp kvitto" : "Upload receipt",
     action: () => {
       setActiveView("uploaded");
@@ -37566,9 +37571,9 @@ function App() {
                     <span>{group.count} {language === "sv" ? "kostnad/kostnader" : "expense(s)"}</span>
                   </div>
                   <div>
-                    <span>{t.net}: {group.net} SEK</span>
-                    <span>{t.vat}: {group.vat} SEK</span>
-                    <strong>{t.total}: {group.total} SEK</strong>
+                    <span>{t.net}: {formatKronor(group.net, language)}</span>
+                    <span>{t.vat}: {formatKronor(group.vat, language)}</span>
+                    <strong>{t.total}: {formatKronor(group.total, language)}</strong>
                   </div>
                 </article>
               ))}
@@ -37602,6 +37607,8 @@ function App() {
                 {t.net}
                 <input
                   type="number"
+                  min="0.01"
+                  step="0.01"
                   value={expenseNetAmount}
                   onChange={(event) => setExpenseNetAmount(event.target.value)}
                   placeholder="1000"
@@ -37612,6 +37619,8 @@ function App() {
                 {t.vat}
                 <input
                   type="number"
+                  min="0"
+                  step="0.01"
                   value={expenseVatAmount}
                   onChange={(event) => setExpenseVatAmount(event.target.value)}
                   placeholder="250"
@@ -37680,9 +37689,9 @@ function App() {
                     )}
                   </div>
                   <div>
-                    <span>{t.net}: {expense.netAmount} SEK</span>
-                    <span>{t.vat}: {expense.vatAmount} SEK</span>
-                    <strong>{t.total}: {expense.totalAmount} SEK</strong>
+                    <span>{t.net}: {formatKronor(expense.netAmount || 0, language)}</span>
+                    <span>{t.vat}: {formatKronor(expense.vatAmount || 0, language)}</span>
+                    <strong>{t.total}: {formatKronor(expense.totalAmount || 0, language)}</strong>
                     {expenseHasReceipt(expense) && (
                       <button type="button" className="secondary-button" onClick={() => openExpenseReceipt(expense.id)}>
                         {t.openReceipt}
@@ -38142,8 +38151,8 @@ function App() {
                     <div className="receipt-row" key={expense.id}>
                       <div>
                         <strong>{expense.description}</strong>
-                        <span>{expense.expenseDate} - {expense.totalAmount} SEK</span>
-                        <span>{t.net}: {expense.netAmount || 0} SEK - {t.vat}: {expense.vatAmount || 0} SEK</span>
+                        <span>{expense.expenseDate} - {formatKronor(expense.totalAmount || 0, language)}</span>
+                        <span>{t.net}: {formatKronor(expense.netAmount || 0, language)} - {t.vat}: {formatKronor(expense.vatAmount || 0, language)}</span>
                         <span>{t.category}: {expenseCategoryLabel(expense.category)}</span>
                         <span>{expense.receiptFileName || t.receipt}</span>
                       </div>
@@ -38173,8 +38182,8 @@ function App() {
                     <div className="receipt-row missing" key={expense.id}>
                       <div>
                         <strong>{expense.description}</strong>
-                        <span>{expense.expenseDate} - {expense.totalAmount} SEK</span>
-                        <span>{t.net}: {expense.netAmount || 0} SEK - {t.vat}: {expense.vatAmount || 0} SEK</span>
+                        <span>{expense.expenseDate} - {formatKronor(expense.totalAmount || 0, language)}</span>
+                        <span>{t.net}: {formatKronor(expense.netAmount || 0, language)} - {t.vat}: {formatKronor(expense.vatAmount || 0, language)}</span>
                         <span>{t.category}: {expenseCategoryLabel(expense.category)}</span>
                       </div>
                       <div className="receipt-row-actions">

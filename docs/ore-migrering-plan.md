@@ -22,8 +22,8 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart pa branch `feat/ore-steg2-journalkarna`. En verifikation med oren sparas, balanseras och lases efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Klart pa branch `feat/ore-steg3-skrivfloden` for alla floden i `AccountingService`. Bankimporten och SIE-importen tar fortfarande hela kronor; de foljer med steg 4. Konto 3740 och avrundningsregeln for momsdeklarationen ska bekraftas av redovisningskonsult. |
-| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | API-kontrakt i oren for alla skrivvagar. |
-| 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | `readyForAuthoritativeCutover=true` och go-live-beslutet uppdaterat. |
+| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat pa branch `feat/ore-steg4-kostnader`: kostnader (kvitton) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, leverantorsfakturor och -betalningar, kortkop, produkter, bank- och SIE-import. Samma monster per dokument, se nedan. |
+| 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | Checklistan nedan ar skriven. Kan inte klarmarkeras forran steg 4 ar klart och sju dygn har gatt i produktion; `readyForAuthoritativeCutover` ar `false` tills dess. |
 
 ## Regler som maste galla i alla steg
 
@@ -265,3 +265,119 @@ Alla 54 stallen i `AccountingService` som skapar journalrader bokfor nu i
 Kvar till steg 4: affarsdokumentens belopp (fakturor, kostnader,
 leverantorsfakturor, betalningar, produkter) ar fortfarande hela kronor i API
 och databas, och bank- och SIE-importen stoppar fortfarande pa oren.
+
+## Steg 4: vad som andrats (kostnader)
+
+Forsta affarsdokumentet som lagrar oren ar kostnaden (kvittot). Samma monster
+som journalen i steg 2:
+
+- `expenses.net_amount`, `vat_amount` och `total_amount` ar `numeric(19,2)`.
+  Hela kronor omvandlas utan forlust; ett belopp med fler an tva decimaler
+  stoppar migreringen i stallet for att avrundas. Registreras som
+  `expense-numeric-v1`.
+- Databasvakten for kostnader ar nu `guard_decimal_money_integrity`: den
+  tillater tva decimaler men kraver fortfarande att oreskuggan ar exakt
+  kronbeloppet * 100. Ovriga affarstabeller har kvar
+  `guard_operational_money_integrity` (hela kronor).
+- `Expense` har `BigDecimal`-belopp och `Expense.ofMinor(...)`. Totalen ar
+  alltid netto + moms i oren. Ett belopp med fler an tva decimaler nekas,
+  aldrig avrundas. Konstruktorn med `int` hela kronor finns kvar for kortkop.
+- `POST /expenses` tar `netAmount`/`vatAmount` med hogst tva decimaler (400
+  annars). Taket ar oforandrat 2 147 483 647 kr, nu raknat i oren.
+- Bankimporten har fortfarande hela kronor. En kostnad med oren kan darfor inte
+  kopplas till en bankrad; det ger 400 med ett tydligt meddelande i stallet for
+  ett missvisande "beloppet matchar inte".
+- Revisionsloggens beloppskolumn ar hela kronor. En kostnad med oren loggas
+  avrundad dar (samma regel som deklarationen) och det exakta beloppet star i
+  meddelandet, t.ex. "(exact total 123.40 SEK)".
+- `MoneyMigrationVerifier`: kostnadskolumnerna tillater oren, ny kontroll
+  `schema:expenses.numeric`, och bade kontrollpunkten och raknaren for felfria
+  dygn raknar bara korningar efter `journal-entry-numeric-v1` och
+  `expense-numeric-v1`.
+- `scripts/backup-restore-verify.mjs` godkanner kostnader med oren efter
+  restore om de ar exakt lika med oreskuggan.
+- Frontend: kostnadsformularet tar decimaler (`step="0.01"`, komma eller
+  punkt), summor raknas i oren med `addMoney` och belopp visas som
+  "123,40 SEK". Kontrollen "netto + moms = total" ar exakt pa oret i stallet
+  for med 1 krona tolerans.
+
+Produktion migreras som i steg 2: sakerhetskopia, kor
+`db/migrations/001_startup_schema_patch.sql` pa en aterlast kopia, kontrollera
+att `net_amount`/`vat_amount`/`total_amount` ar `numeric(19,2)` och att
+summorna av `*_minor` ar oforandrade, starta den nya versionen mot kopian och
+kor sedan samma fil mot produktion som agare.
+
+### Monster for resterande affarsdokument
+
+Varje dokument ar en egen gren och ett eget verifierat steg, i denna ordning
+(minst beroenden forst): leverantorsfakturor och -betalningar, kortkop,
+kundfakturor/kredit och kundbetalningar, produkter och tjanster, bank- och
+SIE-import. For varje:
+
+1. `DO`-block som byter kolumnerna till `numeric(19,2)` och stoppar vid fler
+   an tva decimaler; ny nyckel i `money_migration_ledger`.
+2. Vakten byts till `guard_decimal_money_integrity` (eller motsvarande andring
+   i den specialvakt tabellen har, t.ex. kundbetalningar).
+3. Verifieraren: `oreAllowed` for kolumnerna, `NUMERIC_TABLES`, och
+   nyckeln i kontrollpunkt och dygnsraknare.
+4. Entitet med `BigDecimal` och `ofMinor`, request med `BigDecimal` och
+   `int`-konstruktor kvar, 400 vid fler an tva decimaler.
+5. Frontend: inmatning med decimaler, summor med `addMoney`, visning med
+   `formatKronor`.
+6. Tester: enhet, databas (Postgres) och end-to-end via UI.
+
+Kundfakturor ar storst: fakturaraderna och momsberakningen per rad ska ge
+exakt samma totalbelopp som PDF:en och verifikatet, och `InvoicePdfService`
+och `InvoiceIssueValidator` ska lasa oren. Bankimporten kommer sist eftersom
+den matchar mot alla andra dokument.
+
+### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
+
+- 668 enhetstester och 355 databastester (Postgres 16) grona. Nya tester:
+  kostnad med oren lagras som `numeric(19,2)` och bokfors exakt
+  (5420 98,72 / 2641 24,68 / 1930 123,40), databasvakten nekar en oreskugga
+  som inte stammer, tre decimaler nekas, kostnad med oren mot en bankrad
+  nekas, verifieraren stoppar om kolumnerna inte ar `numeric(19,2)`.
+- Integrationstesterna stadar nu verifikationsregistret efter varje test. En
+  verifikation som lamnades kvar av sista testet blev annars "foraldralos" nar
+  `create-drop` tog bort journalen, och stoppade nasta korning vid uppstart.
+- Alla frontendkontroller och 91 JS-tester grona.
+- End-to-end mot lokal databas: migreringen korde vid uppstart
+  (`expense-numeric-v1`), kostnaden 98,72 + 24,68 kr med kvitto sparades via
+  formularet och visas som 123,40 SEK; verifikatet K-1 har exakta oren.
+
+## Steg 5: overgang (checklista)
+
+`MoneyMigrationVerifier` satter `readyForAuthoritativeCutover=true` forst nar
+alla tre villkoren nedan ar uppfyllda. Status syns i penningkontrollens
+`cutoverBlockers`.
+
+1. **API och bokforingsfloden ar orebaserade.** `API_MINOR_UNIT_AUTHORITATIVE`
+   ar en konstant i `MoneyMigrationVerifier` och ar `false`. Den far andras
+   till `true` (i en egen, granskad andring) forst nar steg 4 ar klart for
+   alla dokument ovan, dvs. nar inget skrivflode langre tar eller lagrar hela
+   kronor och ingen `wholeKrona`-omvandling finns kvar utom i
+   revisionsloggen och deklarationens rutor.
+2. **Sju dygn i foljd med felfria fullkontroller** (UTC-dygn, `issue_count=0`)
+   i produktion, alla efter den senaste schemaandringen
+   (`expense-numeric-v1` och kommande nycklar). Kontrollen kors vid uppstart
+   och nattligen; ett enda blockerat korning nollstaller raknaren.
+3. **Restore-repetition.** Kor `scripts/backup-restore-verify.mjs` mot en
+   farsk produktionskopia enligt [backup och restore](backup-restore-runbook.md).
+   Resultatet registreras i `money_migration_ledger` och krav ar att alla
+   oreskuggor stammer och att verifikaten balanserar i oren.
+
+Utover de automatiska villkoren:
+
+4. **Redovisningskonsult granskar** och bekraftar skriftligt:
+   - konto 3740 for oresutjamning,
+   - avrundning av momsdeklarationens rutor (halva uppat per ruta, moms att
+     betala fran de avrundade rutorna),
+   - ett exempel pa momsavrakning med oresutjamning och en kostnad med oren
+     (verifikat och momsrapport).
+5. **Dokumentation**: denna plan, [money-safety](money-safety.md) och
+   go-live-beslutet uppdateras med datum, versionsnummer och vem som beslutat.
+
+Status 2026-12-05: villkor 1-5 ar inte uppfyllda. Punkt 2 och 3 kan bara goras
+i produktion och kan inte klarmarkeras fran en utvecklingsmiljo.
+

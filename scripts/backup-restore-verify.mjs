@@ -108,9 +108,10 @@ const MONEY_COLUMNS = [
   ["supplier_invoices", "net_amount", "net_amount_minor"],
   ["supplier_invoices", "paid_amount", "paid_amount_minor"],
   ["supplier_invoice_payments", "amount", "amount_minor"],
-  ["expenses", "net_amount", "net_amount_minor"],
-  ["expenses", "vat_amount", "vat_amount_minor"],
-  ["expenses", "total_amount", "total_amount_minor"],
+  // numeric(19,2) since step 4 of the ore migration: receipts keep exact ore.
+  ["expenses", "net_amount", "net_amount_minor", { oreAllowed: true }],
+  ["expenses", "vat_amount", "vat_amount_minor", { oreAllowed: true }],
+  ["expenses", "total_amount", "total_amount_minor", { oreAllowed: true }],
   ["card_purchases", "net_amount", "net_amount_minor"],
   ["card_purchases", "vat_amount", "vat_amount_minor"],
   ["card_purchases", "total_amount", "total_amount_minor"],

@@ -330,7 +330,7 @@ class MoneyMigrationVerifierTest {
             && sql.contains("trigger_row.tgnargs = expected.argument_count")
             && sql.contains("encode(trigger_row.tgargs, 'hex') = expected.argument_hex")
             && sql.contains("function_namespace.nspname = current_schema()")
-            && sql.contains("('expenses','a_expenses_money_integrity_guard','guard_operational_money_integrity',23,false,6,'"
+            && sql.contains("('expenses','a_expenses_money_integrity_guard','guard_decimal_money_integrity',23,false,6,'"
                 + expenseArguments + "')")
             && sql.contains("('customer_orders','a_customer_orders_money_integrity_guard','guard_customer_order_money_integrity',23,false,14,'"
                 + orderArguments + "')")
@@ -433,6 +433,33 @@ class MoneyMigrationVerifierTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("numeric(19,2)");
     assertThat(verifier.status()).containsEntry("state", "blocked");
+  }
+
+  @Test
+  void blocksStartupWhileExpenseColumnsAreNotNumeric() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+    when(jdbcTemplate.queryForObject(
+        contains("table_name = 'expenses' AND column_name IN ('net_amount', 'vat_amount', 'total_amount')"),
+        eq(Long.class))).thenReturn(3L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("expenses.net_amount/vat_amount/total_amount must be numeric(19,2)");
+    assertThat(verifier.status()).containsEntry("state", "blocked");
+  }
+
+  @Test
+  void expenseOreAreAllowedButTheirShadowMustStillMatch() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+
+    new MoneyMigrationVerifier(jdbcTemplate, true, 26L).run();
+
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM expenses WHERE net_amount IS NOT NULL "
+        + "AND CAST(net_amount AS numeric) <> TRUNC(CAST(net_amount AS numeric))"), eq(Long.class));
+    verify(jdbcTemplate).queryForObject(contains("FROM expenses WHERE net_amount IS NOT NULL AND net_amount_minor "
+        + "IS NOT NULL AND net_amount_minor <> ROUND(CAST(net_amount AS numeric) * 100, 0)"), eq(Long.class));
   }
 
   @Test
