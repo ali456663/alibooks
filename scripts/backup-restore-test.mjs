@@ -98,18 +98,23 @@ try {
         (3, 'M-1', 125, 12500, 0, 0, 'SEK', 1, '1930', '2026-09-02'),
         (4, 'M-1', 0, 0, 125, 12500, 'SEK', 1, '2018', '2026-09-02');
       INSERT INTO journal_voucher_registry VALUES ('V-1', 0, true), ('M-1', 0, true);`);
-    const guardedTables = ["supplier_invoices", "expenses", "card_purchases", "stripe_payouts",
-      "bank_reconciliation_entries", "vat_filings", "owner_transactions", "audit_events"];
+    const guardedTables = ["customer_orders", "invoice_payments", "supplier_invoices", "expenses", "card_purchases",
+      "stripe_payouts", "bank_reconciliation_entries", "vat_filings", "owner_transactions", "audit_events"];
     const migrationStatements = readFileSync(new URL("../db/migrations/001_startup_schema_patch.sql", import.meta.url), "utf8").split(/\r?\n/);
     const operationalGuardSql = migrationStatements.find(statement =>
       statement.startsWith("CREATE OR REPLACE FUNCTION guard_operational_money_integrity()"));
     assert.ok(operationalGuardSql, "Money guard migration statement must exist");
+    // Ore-capable document tables (step 4 of the ore migration) use the decimal guard.
+    const decimalGuardSql = migrationStatements.find(statement =>
+      statement.startsWith("CREATE OR REPLACE FUNCTION guard_decimal_money_integrity()"));
+    assert.ok(decimalGuardSql, "Decimal money guard migration statement must exist");
     const guardTriggers = Object.fromEntries(guardedTables.map(table => {
-      const statement = migrationStatements.find(line => line.startsWith(`CREATE TRIGGER a_${table}_money_integrity_guard `));
+      const statement = migrationStatements.find(line => line.startsWith("CREATE TRIGGER a_")
+        && line.includes(`_money_integrity_guard BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW`));
       assert.ok(statement, `Money guard trigger migration must exist for ${table}`);
       return [table, statement];
     }));
-    sql(source, `${operationalGuardSql}\n${Object.values(guardTriggers).join("\n")}`);
+    sql(source, `${operationalGuardSql}\n${decimalGuardSql}\n${Object.values(guardTriggers).join("\n")}`);
     const dump = path.join(root, "fixture.dump");
     function backup() {
       docker(["exec", source, "pg_dump", "-U", "postgres", "-d", "alibooks_restore_test", "-Fc", "-f", "/tmp/fixture.dump"]);
@@ -123,7 +128,7 @@ try {
     assert.equal(good.moneyModel.currency, "SEK");
     assert.equal(good.moneyModel.minorUnitExponent, 2);
     assert.equal(good.moneyModel.moneyColumnsVerified, 32);
-    assert.equal(good.moneyModel.operationalMoneyGuardsVerified, 8);
+    assert.equal(good.moneyModel.moneyGuardsVerified, 10);
     assert.equal(good.moneyModel.sealedVouchersVerified, 2);
     assert.deepEqual(good.voucherEvidence, { archiveSchema: "present", archivedVouchersVerified: 1, vouchersMissingEvidence: 0 });
     assert.deepEqual(good.invoiceOriginals, { archiveSchema: "present", archivedInvoicesVerified: 1, issuedWithoutOriginals: 0 });
@@ -173,12 +178,12 @@ try {
     console.log("PASS: no-op audit history guard blocks restore approval"); passed++;
 
     sql(source, "ALTER TABLE expenses DISABLE TRIGGER a_expenses_money_integrity_guard;"); backup();
-    await assert.rejects(verifyBackup(dump, receipts), /missing enabled operational money integrity guards/);
+    await assert.rejects(verifyBackup(dump, receipts), /missing enabled money integrity guards/);
     sql(source, "ALTER TABLE expenses ENABLE TRIGGER a_expenses_money_integrity_guard;");
     console.log("PASS: disabled money guard blocks restore approval"); passed++;
 
     sql(source, "DROP TRIGGER a_card_purchases_money_integrity_guard ON card_purchases;"); backup();
-    await assert.rejects(verifyBackup(dump, receipts), /missing enabled operational money integrity guards/);
+    await assert.rejects(verifyBackup(dump, receipts), /missing enabled money integrity guards/);
     sql(source, guardTriggers.card_purchases);
     console.log("PASS: missing money guard blocks restore approval"); passed++;
 

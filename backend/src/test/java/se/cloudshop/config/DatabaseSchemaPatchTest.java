@@ -146,6 +146,27 @@ class DatabaseSchemaPatchTest {
     int orderShadowBackfill = statements.indexOf(statements.stream()
         .filter(statement -> statement.startsWith("UPDATE customer_orders SET ordinary_price_minor ="))
         .findFirst().orElseThrow());
+    // A fresh database has no functions yet: every trigger function the patch defines
+    // must be created before the first trigger that executes it.
+    java.util.regex.Pattern triggerUse = java.util.regex.Pattern.compile("EXECUTE FUNCTION ([a-z_]+)\\(");
+    for (int index = 0; index < statements.size(); index++) {
+      java.util.regex.Matcher use = triggerUse.matcher(statements.get(index));
+      while (use.find()) {
+        String function = use.group(1);
+        int definition = -1;
+        for (int candidate = 0; candidate < statements.size(); candidate++) {
+          if (statements.get(candidate).contains("FUNCTION " + function + "() RETURNS trigger")) {
+            definition = candidate;
+            break;
+          }
+        }
+        if (definition >= 0) {
+          org.assertj.core.api.Assertions.assertThat(definition)
+              .as("%s must be created before it is used by: %s", function, statements.get(index))
+              .isLessThan(index);
+        }
+      }
+    }
     org.assertj.core.api.Assertions.assertThat(ledgerTable).isLessThan(legacyOrderNormalization);
     org.assertj.core.api.Assertions.assertThat(legacyOrderNormalization).isLessThan(orderShadowBackfill);
     org.assertj.core.api.Assertions.assertThat(statements)
