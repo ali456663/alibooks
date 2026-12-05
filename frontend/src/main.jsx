@@ -556,33 +556,6 @@ function exactWholeKronaVat(netAmount, vatPercent) {
   return vatNumerator % 100 === 0 ? vatNumerator / 100 : null;
 }
 
-function exactWholeKronaTaxInclusiveSplit(totalAmount, vatPercent) {
-  const total = Number(totalAmount);
-  const rate = Number(vatPercent);
-
-  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(rate) || rate < 0) {
-    return { netAmount: total, vatAmount: 0, vatError: true };
-  }
-
-  if (rate === 0) {
-    return { netAmount: total, vatAmount: 0, vatError: false };
-  }
-
-  const numerator = total * 100;
-  const denominator = 100 + rate;
-
-  if (!Number.isSafeInteger(numerator) || numerator % denominator !== 0) {
-    return { netAmount: total, vatAmount: 0, vatError: true };
-  }
-
-  const netAmount = numerator / denominator;
-  return {
-    netAmount,
-    vatAmount: total - netAmount,
-    vatError: false
-  };
-}
-
 // Splits a tax-inclusive amount in ore into net and VAT only when the split is
 // exact to the ore. Anything else is refused so no VAT amount is rounded here.
 function exactOreTaxInclusiveSplit(totalAmount, vatPercent) {
@@ -6816,7 +6789,9 @@ function App() {
     setError("");
     setStripeWebsiteSaleMessage("");
 
-    const totalAmount = Number(stripeWebsiteSaleAmount);
+    // Exact ore from the input; the backend splits net and VAT once, in ore.
+    const totalMinor = parseOreInput(stripeWebsiteSaleAmount);
+    const totalAmount = totalMinor === null ? NaN : totalMinor / 100;
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(stripeWebsiteSaleDate)) {
       setError(language === "sv" ? "Forsaljningsdatum maste vara YYYY-MM-DD." : "Sale date must be YYYY-MM-DD.");
@@ -6828,7 +6803,12 @@ function App() {
       return;
     }
 
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    if (totalMinor === null) {
+      setError(language === "sv" ? "Ange beloppet i kronor med hogst tva decimaler." : "Enter the amount in SEK with at most two decimals.");
+      return;
+    }
+
+    if (totalMinor <= 0) {
       setError(language === "sv" ? "Stripe-forsaljning maste vara storre an 0." : "Stripe sale amount must be greater than 0.");
       return;
     }
@@ -6842,14 +6822,6 @@ function App() {
     }
     if (reference.length > 240 || reference.includes("\n") || reference.includes("\r")) {
       setError(language === "sv" ? "Stripe-referensen ar ogiltig." : "The Stripe reference is invalid.");
-      return;
-    }
-
-    const vatSplit = exactWholeKronaTaxInclusiveSplit(totalAmount, Number(stripeWebsiteSaleVatPercent));
-    if (vatSplit.vatError) {
-      setError(language === "sv"
-        ? "Stripe-forsaljningen kan inte delas exakt i netto och moms i hela kronor. Kontrollera totalbeloppet."
-        : "The Stripe sale cannot be split into exact whole-krona net and VAT amounts. Check the total.");
       return;
     }
 
@@ -36615,6 +36587,7 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={stripeWebsiteSaleAmount}
                     onChange={(event) => setStripeWebsiteSaleAmount(event.target.value)}
                     placeholder="999"

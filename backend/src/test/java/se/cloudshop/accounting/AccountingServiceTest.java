@@ -2542,7 +2542,7 @@ class AccountingServiceTest {
   void createsJournalEntriesForStripeWebsiteSale() {
     when(voucherNumberService.nextVoucherNumber("S")).thenReturn("S-1");
 
-    accountingService.createStripeExternalSaleEntries(1250, "pi_test_123", LocalDate.of(2026, 6, 29));
+    accountingService.createStripeExternalSaleEntriesMinor(125_000L, "pi_test_123", LocalDate.of(2026, 6, 29));
 
     List<JournalEntry> entries = savedJournalEntries();
 
@@ -2577,7 +2577,7 @@ class AccountingServiceTest {
     mockAccount(vatAccount, "Output VAT " + rate + "%");
     when(voucherNumberService.nextVoucherNumber("S")).thenReturn("S-" + rate);
 
-    accountingService.createStripeExternalSaleEntries(totalAmount, "pi_rate_" + rate, LocalDate.of(2026, 6, 29), rate);
+    accountingService.createStripeExternalSaleEntriesMinor(totalAmount * 100L, "pi_rate_" + rate, LocalDate.of(2026, 6, 29), rate);
 
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).anySatisfy(entry -> {
@@ -2594,8 +2594,8 @@ class AccountingServiceTest {
 
   @Test
   void rejectsUnsupportedVatRateForStripeSaleBeforeBooking() {
-    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntries(
-        1000, "pi_invalid_rate", LocalDate.of(2026, 6, 29), 17))
+    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntriesMinor(
+        100_000L, "pi_invalid_rate", LocalDate.of(2026, 6, 29), 17))
         .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
         .hasMessageContaining("6, 12 or 25 percent");
     verify(journalEntryRepository, never()).save(any(JournalEntry.class));
@@ -2603,8 +2603,8 @@ class AccountingServiceTest {
 
   @Test
   void rejectsStripeWebsiteSaleWithoutReferenceBeforeBooking() {
-    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntries(
-        1250, " ", LocalDate.of(2026, 6, 29), 25))
+    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntriesMinor(
+        125_000L, " ", LocalDate.of(2026, 6, 29), 25))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("reference is required");
     verify(journalEntryRepository, never()).lockStripeSaleReference(anyString());
@@ -2633,13 +2633,25 @@ class AccountingServiceTest {
   void stripeWebsiteSaleSplitsVatInOre() {
     when(voucherNumberService.nextVoucherNumber("S")).thenReturn("S-1");
 
-    accountingService.createStripeExternalSaleEntries(1001, "pi_fractional_vat", LocalDate.of(2026, 6, 29), 25);
+    accountingService.createStripeExternalSaleEntriesMinor(100_100L, "pi_fractional_vat", LocalDate.of(2026, 6, 29), 25);
 
     // 1001 / 1.25 = 800.80 net; VAT is the remainder, 200.20.
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("1580", "3041", "2611");
     assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(100_100L, 0L, 0L);
     assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 80_080L, 20_020L);
+  }
+
+  @Test
+  void stripeWebsiteSaleWithOreIsBookedExactly() {
+    when(voucherNumberService.nextVoucherNumber("S")).thenReturn("S-1");
+
+    accountingService.createStripeExternalSaleEntriesMinor(99_950L, "pi_ore_total", LocalDate.of(2026, 6, 29), 25);
+
+    // 999.50 / 1.25 = 799.60 net; VAT is the remainder, 199.90.
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).extracting(JournalEntry::getDebitMinorValue).containsExactly(99_950L, 0L, 0L);
+    assertThat(entries).extracting(JournalEntry::getCreditMinorValue).containsExactly(0L, 79_960L, 19_990L);
   }
 
   @Test
@@ -2664,7 +2676,7 @@ class AccountingServiceTest {
     assertThatThrownBy(() -> accountingService.createRefundEntriesMinor(invoice, null, 125000L))
         .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
         .hasMessageContaining("Refund date is required");
-    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntries(1250, "pi_missing_date", null))
+    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntriesMinor(125_000L, "pi_missing_date", null))
         .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
         .hasMessageContaining("Stripe sale date is required");
 

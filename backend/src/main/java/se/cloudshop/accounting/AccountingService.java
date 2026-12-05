@@ -200,12 +200,13 @@ public class AccountingService {
   }
 
   @Transactional
-  public void createStripeExternalSaleEntries(int totalAmount, String stripeReference, LocalDate paymentDate) {
-    createStripeExternalSaleEntries(totalAmount, stripeReference, paymentDate, 25);
+  public void createStripeExternalSaleEntriesMinor(long totalMinor, String stripeReference, LocalDate paymentDate) {
+    createStripeExternalSaleEntriesMinor(totalMinor, stripeReference, paymentDate, 25);
   }
 
   @Transactional
-  public void createStripeExternalSaleEntries(int totalAmount, String stripeReference, LocalDate paymentDate, int vatPercent) {
+  /** totalMinor is the sale including VAT in exact ore. */
+  public void createStripeExternalSaleEntriesMinor(long totalMinor, String stripeReference, LocalDate paymentDate, int vatPercent) {
     String reference = stripeReference == null ? "" : stripeReference.trim();
     if (reference.isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe website sale reference is required.");
@@ -219,8 +220,11 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe website sale reference is already booked.");
     }
 
-    if (totalAmount <= 0) {
+    if (totalMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe amount must be greater than zero.");
+    }
+    if (totalMinor > Integer.MAX_VALUE * 100L) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe amount exceeds the supported range.");
     }
     if (!VatRate.isSupported(vatPercent)) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe sale VAT rate must be 6, 12 or 25 percent.");
@@ -231,7 +235,6 @@ public class AccountingService {
 
     // The total includes VAT. Split it once, in ore: net = total * 100 / (100 + rate),
     // rounded half up, and VAT takes the remainder so the voucher always balances.
-    long totalMinor = Math.multiplyExact((long) totalAmount, 100L);
     long netMinor = OreMath.roundedRatio(totalMinor, 100, 100L + vatPercent);
     long vatMinor = Math.subtractExact(totalMinor, netMinor);
     String voucherNumber = voucherNumberService.nextVoucherNumber("S");
@@ -248,7 +251,8 @@ public class AccountingService {
 
 
   public List<JournalEntry> createStripeWebsiteSaleEntry(CreateStripeWebsiteSaleRequest request) {
-    createStripeExternalSaleEntries(request.totalAmount(), request.reference(), request.saleDate(), request.effectiveVatPercent());
+    createStripeExternalSaleEntriesMinor(RequestMoney.minor(request.totalAmount(), "Stripe amount"), request.reference(),
+        request.saleDate(), request.effectiveVatPercent());
     String reference = request.reference() == null ? "" : request.reference().trim();
     String expectedDescription = "Stripe website sale " + reference;
     return journalEntryRepository.findAll().stream()

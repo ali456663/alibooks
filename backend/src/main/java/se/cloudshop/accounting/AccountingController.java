@@ -108,7 +108,7 @@ public class AccountingController {
   ) {
     authHeader.requireValidToken(authorizationHeader);
     List<JournalEntry> entries = accountingService.createStripeWebsiteSaleEntry(request);
-    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "website_sale_booked", request.reference(), "Stripe website sale booked", request.totalAmount(), authorizationHeader);
+    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "website_sale_booked", request.reference(), "Stripe website sale booked" + RequestMoney.exactNote(RequestMoney.minor(request.totalAmount(), "Stripe amount")), RequestMoney.auditKronor(RequestMoney.minor(request.totalAmount(), "Stripe amount")), authorizationHeader);
     return entries;
   }
 
