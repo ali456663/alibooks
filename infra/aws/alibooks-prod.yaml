@@ -1,0 +1,613 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AliBooks production environment: VPC, EC2 (Docker, SSM only, no SSH), RDS
+  PostgreSQL 16 (private, encrypted, deletion protected, 35 day PITR), AWS Backup
+  with monthly copies kept for 8 years (BFL 7 year archive), an Object Lock S3
+  bucket for backup bundles, alarms and a cost budget.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "Contact and cost" }
+        Parameters: [AlertEmail, MonthlyBudgetUsd]
+      - Label: { default: "Compute" }
+        Parameters: [InstanceType, UbuntuAmiId]
+      - Label: { default: "Database" }
+        Parameters: [DbEngineVersion, DbInstanceClass, DbAllocatedStorage, DbMaxAllocatedStorage, DbName, DbMultiAz]
+      - Label: { default: "Archive" }
+        Parameters: [ArchiveRetentionDays, EnableBackupVaultLock]
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email that receives alarms and budget warnings (confirm the SNS subscription mail).
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 60
+    MinValue: 10
+    Description: Monthly cost budget in USD. A warning is sent at 80 percent actual and 100 percent forecast.
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.small, t3.medium, t3a.small, t3a.medium]
+    Description: t3.small (2 GiB) is the minimum for backend plus Nginx; the template adds a 2 GiB swap file.
+  UbuntuAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+    Description: Ubuntu 24.04 LTS, resolved from the public Canonical SSM parameter.
+  DbEngineVersion:
+    Type: String
+    Default: "16.15"
+    AllowedPattern: "^16\\.[0-9]+$"
+    Description: >-
+      PostgreSQL 16 minor version (same major as tests and CI). RDS applies newer minors
+      automatically; raise this value to the running minor before any later stack update.
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    AllowedValues: [db.t4g.micro, db.t4g.small, db.t4g.medium]
+  DbAllocatedStorage:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    MaxValue: 1000
+  DbMaxAllocatedStorage:
+    Type: Number
+    Default: 100
+    MinValue: 21
+    MaxValue: 2000
+    Description: Storage autoscaling ceiling in GiB.
+  DbName:
+    Type: String
+    Default: cloudshop
+    AllowedPattern: "^[a-z][a-z0-9_]{0,62}$"
+    Description: Initial database name. Must match SPRING_DATASOURCE_URL in the EC2 .env.
+  DbMultiAz:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Standby in a second zone. Roughly doubles the database cost.
+  ArchiveRetentionDays:
+    Type: Number
+    Default: 2922
+    MinValue: 2557
+    MaxValue: 3650
+    Description: >-
+      Retention for monthly database copies and backup bundles. BFL requires 7 years
+      after the end of the fiscal year, so 8 years (2922 days) covers every month.
+  EnableBackupVaultLock:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Turns on AWS Backup Vault Lock in compliance mode after a 3 day grace period.
+      After that nobody, including the account root, can delete recovery points early
+      or remove the lock. Enable only once the retention values are final.
+
+Conditions:
+  UseMultiAz: !Equals [!Ref DbMultiAz, "true"]
+  UseVaultLock: !Equals [!Ref EnableBackupVaultLock, "true"]
+
+Resources:
+  # ---------------------------------------------------------------- network
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: alibooks-prod }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: alibooks-prod }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: alibooks-public-a }]
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: alibooks-db-a }]
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{ Key: Name, Value: alibooks-db-b }]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: alibooks-public }]
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  # Database subnets get a route table without any internet route.
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: alibooks-private }]
+
+  PrivateSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # --------------------------------------------------------- security groups
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: alibooks-ec2-sg
+      GroupDescription: AliBooks EC2 - HTTPS and HTTP redirect only. Admin access via SSM, no SSH.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP redirect and ACME renewal }
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: "HTTPS out - images, SSM, S3, Stripe and other APIs" }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP out (apt mirrors) }
+        - { IpProtocol: tcp, FromPort: 587, ToPort: 587, CidrIp: 0.0.0.0/0, Description: SMTP submission with STARTTLS }
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, CidrIp: 10.40.10.0/23, Description: PostgreSQL to the private database subnets }
+        - { IpProtocol: udp, FromPort: 123, ToPort: 123, CidrIp: 169.254.169.123/32, Description: Amazon Time Sync }
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: alibooks-rds-sg
+      GroupDescription: AliBooks RDS - PostgreSQL only from the AliBooks EC2 security group.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref WebSecurityGroup
+          Description: PostgreSQL from AliBooks EC2
+      SecurityGroupEgress:
+        - { IpProtocol: "-1", CidrIp: 127.0.0.1/32, Description: No outbound traffic }
+
+  # ---------------------------------------------------------------- database
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: AliBooks private database subnets
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+
+  DbParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Family: postgres16
+      Description: AliBooks PostgreSQL 16 - TLS required, connection and DDL logging
+      Parameters:
+        rds.force_ssl: "1"
+        log_connections: "1"
+        log_disconnections: "1"
+        log_statement: ddl
+        log_min_duration_statement: "2000"
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: alibooks-db
+      Engine: postgres
+      EngineVersion: !Ref DbEngineVersion
+      DBInstanceClass: !Ref DbInstanceClass
+      DBName: !Ref DbName
+      MasterUsername: alibooks_admin
+      ManageMasterUserPassword: true
+      AllocatedStorage: !Ref DbAllocatedStorage
+      MaxAllocatedStorage: !Ref DbMaxAllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: !If [UseMultiAz, true, false]
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSecurityGroup]
+      DBParameterGroupName: !Ref DbParameterGroup
+      DeletionProtection: true
+      BackupRetentionPeriod: 35
+      PreferredBackupWindow: "23:00-23:30"
+      PreferredMaintenanceWindow: "sun:03:00-sun:03:30"
+      CopyTagsToSnapshot: true
+      AutoMinorVersionUpgrade: true
+      EnableCloudwatchLogsExports: [postgresql]
+      Tags: [{ Key: Name, Value: alibooks-db }, { Key: alibooks-backup, Value: "true" }]
+
+  # ----------------------------------------------------------- long archive
+  BackupVault:
+    Type: AWS::Backup::BackupVault
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BackupVaultName: alibooks-prod-vault
+      LockConfiguration: !If
+        - UseVaultLock
+        - MinRetentionDays: 35
+          MaxRetentionDays: 3650
+          ChangeableForDays: 3
+        - !Ref AWS::NoValue
+
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: backup.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup
+        - arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores
+
+  BackupPlan:
+    Type: AWS::Backup::BackupPlan
+    Properties:
+      BackupPlan:
+        BackupPlanName: alibooks-prod
+        BackupPlanRule:
+          - RuleName: daily-35-days
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(30 0 * * ? *)
+            ScheduleExpressionTimezone: Europe/Stockholm
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 240
+            Lifecycle: { DeleteAfterDays: 35 }
+          - RuleName: monthly-archive
+            TargetBackupVault: !Ref BackupVault
+            ScheduleExpression: cron(0 4 1 * ? *)
+            ScheduleExpressionTimezone: Europe/Stockholm
+            StartWindowMinutes: 60
+            CompletionWindowMinutes: 480
+            Lifecycle: { DeleteAfterDays: !Ref ArchiveRetentionDays }
+
+  BackupSelection:
+    Type: AWS::Backup::BackupSelection
+    Properties:
+      BackupPlanId: !Ref BackupPlan
+      BackupSelection:
+        SelectionName: alibooks-db
+        IamRoleArn: !GetAtt BackupRole.Arn
+        Resources:
+          - !Sub arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:alibooks-db
+
+  # Backup bundles from scripts/backup-production-bundle.mjs (database dump plus
+  # receipt uploads). Object Lock in governance mode keeps every version for the
+  # archive period; deleting early needs an explicit bypass permission.
+  BundleBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub alibooks-prod-backups-${AWS::AccountId}-${AWS::Region}
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: !Ref ArchiveRetentionDays
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: archive-after-90-days
+            Status: Enabled
+            Transitions:
+              - { StorageClass: GLACIER_IR, TransitionInDays: 90 }
+
+  BundleBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BundleBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt BundleBucket.Arn
+              - !Sub ${BundleBucket.Arn}/*
+            Condition:
+              Bool: { aws:SecureTransport: "false" }
+
+  # -------------------------------------------------------------------- EC2
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: alibooks-backup-upload
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Upload and read only. No s3:DeleteObject, no lock bypass.
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub ${BundleBucket.Arn}/*
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketVersions]
+                Resource: !GetAtt BundleBucket.Arn
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          HttpEndpoint: enabled
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs:
+              VolumeSize: 30
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: false
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref UbuntuAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      DisableApiTermination: true
+      Monitoring: false
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PublicSubnetA
+          GroupSet: [!Ref WebSecurityGroup]
+          AssociatePublicIpAddress: true
+      Tags: [{ Key: Name, Value: alibooks-app }]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          # The Elastic IP is attached right after launch; wait until outbound HTTPS works.
+          for i in $(seq 1 30); do
+            curl -fsS -o /dev/null https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem && break
+            sleep 10
+          done
+          APT="apt-get -o Acquire::Retries=5"
+          $APT update
+          $APT -y upgrade
+          $APT install -y docker.io docker-compose-v2 postgresql-client-16 certbot git jq unattended-upgrades
+          systemctl enable --now docker
+          usermod -aG docker ubuntu
+          dpkg-reconfigure -f noninteractive unattended-upgrades
+          snap install aws-cli --classic || true
+          snap install node --classic --channel=22/stable || true
+          if [ ! -f /swapfile ]; then
+            fallocate -l 2G /swapfile
+            chmod 600 /swapfile
+            mkswap /swapfile
+            swapon /swapfile
+            echo '/swapfile none swap sw 0 0' >> /etc/fstab
+          fi
+          install -d -m 0755 -o ubuntu -g ubuntu /opt/alibooks
+          install -d -m 0755 /opt/alibooks/certs
+          curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /opt/alibooks/certs/global-bundle.pem
+          chmod 0644 /opt/alibooks/certs/global-bundle.pem
+          install -d -m 0700 -o ubuntu -g ubuntu /opt/alibooks/backups
+          echo "alibooks bootstrap done" > /opt/alibooks/BOOTSTRAP_DONE
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Instance
+      Tags: [{ Key: Name, Value: alibooks-app }]
+
+  # ------------------------------------------------------ alarms and budget
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: alibooks-prod-alerts
+      Subscription:
+        - { Protocol: email, Endpoint: !Ref AlertEmail }
+
+  InstanceRecoveryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Recover the AliBooks EC2 instance when the AWS host fails.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions: [{ Name: InstanceId, Value: !Ref Instance }]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Sub arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover
+        - !Ref AlertTopic
+
+  InstanceStatusAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: AliBooks EC2 instance status check failed (operating system level).
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_Instance
+      Dimensions: [{ Name: InstanceId, Value: !Ref Instance }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions: [!Ref AlertTopic]
+
+  InstanceCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: AliBooks EC2 CPU above 85 percent for 30 minutes.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{ Name: InstanceId, Value: !Ref Instance }]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 6
+      Threshold: 85
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions: [!Ref AlertTopic]
+
+  DbStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: AliBooks RDS free storage below 3 GiB.
+      Namespace: AWS/RDS
+      MetricName: FreeStorageSpace
+      Dimensions: [{ Name: DBInstanceIdentifier, Value: !Ref Database }]
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3221225472
+      ComparisonOperator: LessThanThreshold
+      AlarmActions: [!Ref AlertTopic]
+
+  DbCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: AliBooks RDS CPU above 80 percent for 30 minutes.
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Dimensions: [{ Name: DBInstanceIdentifier, Value: !Ref Database }]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 6
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions: [!Ref AlertTopic]
+
+  BackupFailureRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Notify when an AliBooks AWS Backup job fails or is aborted.
+      EventPattern:
+        source: [aws.backup]
+        detail-type: [Backup Job State Change]
+        detail:
+          state: [FAILED, ABORTED, EXPIRED]
+      Targets:
+        - Id: alert-topic
+          Arn: !Ref AlertTopic
+
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridge
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              ArnEquals: { aws:SourceArn: !GetAtt BackupFailureRule.Arn }
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: alibooks-prod-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+
+Outputs:
+  PublicIp:
+    Description: Point the DNS A record for the AliBooks domain here.
+    Value: !Ref ElasticIp
+  InstanceId:
+    Description: Connect with "aws ssm start-session --target <id>". There is no SSH.
+    Value: !Ref Instance
+  DbEndpoint:
+    Description: Host for SPRING_DATASOURCE_URL (use sslmode=verify-full).
+    Value: !GetAtt Database.Endpoint.Address
+  DbName:
+    Value: !Ref DbName
+  DbAdminSecretArn:
+    Description: Secrets Manager secret with the alibooks_admin password (rotated by RDS).
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+  BackupBucket:
+    Description: Upload target for scripts/backup-production-bundle.mjs output.
+    Value: !Ref BundleBucket
+  BackupVault:
+    Value: !Ref BackupVault
