@@ -70,8 +70,8 @@ class AccountingPeriodLockControllerTest {
             LocalDate.of(2026, 6, 1),
             LocalDate.of(2026, 7, 13),
             42,
-            500,
-            500,
+            BigDecimal.valueOf(500),
+            BigDecimal.valueOf(500),
             "Late bookkeeping example"
         )),
         BigDecimal.valueOf(0),

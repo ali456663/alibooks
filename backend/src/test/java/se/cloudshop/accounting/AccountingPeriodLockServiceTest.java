@@ -63,30 +63,34 @@ class AccountingPeriodLockServiceTest {
   }
 
   @Test
-  void lateVoucherAmountsCannotWrapDuringPeriodClose() {
+  void lateVoucherAmountsBeyondTheOldWholeKronaRangeAreSummedExactly() {
     LocalDate date = LocalDate.now().minusDays(50);
     Account bank = new Account("1930", "Bank");
     when(journalEntryRepository.findAll()).thenReturn(List.of(
         new JournalEntry(null, bank, "M-1", Integer.MAX_VALUE, 0, "Test", date),
         new JournalEntry(null, bank, "M-1", 1, 0, "Test", date)
     ));
-    assertThatThrownBy(() -> periodLockService.closePeriod(LocalDate.now(), "test"))
-        .isInstanceOf(ReportAmounts.LimitExceeded.class);
-    verify(settingsService, never()).lockAccountingThroughDate(any());
+    mockCleanProfessionalControls(LocalDate.now());
+
+    PeriodCloseCheckResult result = periodLockService.checkPeriod(LocalDate.now());
+
+    assertThat(result.lateBookedVouchers()).singleElement()
+        .satisfies(voucher -> assertThat(voucher.debit()).isEqualByComparingTo("2147483648"));
   }
 
   @Test
-  void lateVoucherOreStopsPeriodCloseInsteadOfRounding() {
+  void lateVoucherWithOreIsReportedExactlyInsteadOfRounded() {
     LocalDate date = LocalDate.now().minusDays(50);
     Account bank = new Account("1930", "Bank");
     JournalEntry entry = new JournalEntry(null, bank, "M-1", 125, 0, "Test", date);
     ReflectionTestUtils.setField(entry, "debitMinor", 12_550L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(entry));
+    mockCleanProfessionalControls(LocalDate.now());
 
-    assertThatThrownBy(() -> periodLockService.closePeriod(LocalDate.now(), "test"))
-        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
-    verify(settingsService, never()).lockAccountingThroughDate(any());
+    PeriodCloseCheckResult result = periodLockService.checkPeriod(LocalDate.now());
+
+    assertThat(result.lateBookedVouchers()).singleElement()
+        .satisfies(voucher -> assertThat(voucher.debit()).isEqualByComparingTo("125.50"));
   }
 
   @Test
@@ -632,8 +636,8 @@ class AccountingPeriodLockServiceTest {
         .satisfies(voucher -> {
           assertThat(voucher.voucherNumber()).isEqualTo("M-55");
           assertThat(voucher.voucherDate()).isEqualTo(oldVoucherDate);
-          assertThat(voucher.debit()).isEqualTo(500);
-          assertThat(voucher.credit()).isEqualTo(500);
+          assertThat(voucher.debit()).isEqualByComparingTo("500");
+          assertThat(voucher.credit()).isEqualByComparingTo("500");
         });
     assertThat(result.warnings())
         .anyMatch(warning -> warning.contains("mer an 35 dagar"));

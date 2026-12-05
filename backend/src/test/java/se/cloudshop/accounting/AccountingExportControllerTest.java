@@ -80,7 +80,7 @@ class AccountingExportControllerTest {
   }
 
   @Test
-  void journalEntriesExportStopsWhenMinorShadowContainsOre() {
+  void journalEntriesExportKeepsOreExactly() {
     JournalEntry entry = new JournalEntry(
         null,
         new Account("1930", "Foretagskonto"),
@@ -94,13 +94,13 @@ class AccountingExportControllerTest {
     when(accountingService.findAllEntries()).thenReturn(List.of(entry));
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
 
-    assertThatThrownBy(() -> controller.exportJournalEntries(authorizationHeader, null, null))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("contains ore");
+    String csv = new String(controller.exportJournalEntries(authorizationHeader, null, null).getBody(),
+        java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(csv).contains(",1250.50,0,125050,0,");
   }
 
   @Test
-  void vatFilingExportStopsPerRowWhenMinorShadowContainsOre() {
+  void vatFilingExportKeepsOreExactly() {
     VatFiling filing = new VatFiling();
     ReflectionTestUtils.setField(filing, "periodFrom", LocalDate.of(2026, 7, 1));
     ReflectionTestUtils.setField(filing, "periodTo", LocalDate.of(2026, 7, 31));
@@ -114,9 +114,9 @@ class AccountingExportControllerTest {
     when(vatFilingService.findAll()).thenReturn(List.of(filing));
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
 
-    assertThatThrownBy(() -> accountingController().exportVatFilings(authorizationHeader))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+    String csv = new String(accountingController().exportVatFilings(authorizationHeader).getBody(),
+        java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(csv).contains(",1250.50,0,1250.50,125050,0,125050,");
   }
 
   @Test

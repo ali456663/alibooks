@@ -387,12 +387,12 @@ public class AccountingPeriodLockService {
       int lagDays = Math.toIntExact(ChronoUnit.DAYS.between(voucherDate, createdDate));
       if (lagDays > 35) {
         longestLagDays = Math.max(longestLagDays, lagDays);
-        int debit = reportWholeKrona(entries.stream()
+        java.math.BigDecimal debit = ReportMoney.kronor(entries.stream()
             .mapToLong(JournalEntry::getDebitMinorValue)
-            .reduce(0L, Math::addExact), "senbokförda verifikatens debet");
-        int credit = reportWholeKrona(entries.stream()
+            .reduce(0L, Math::addExact));
+        java.math.BigDecimal credit = ReportMoney.kronor(entries.stream()
             .mapToLong(JournalEntry::getCreditMinorValue)
-            .reduce(0L, Math::addExact), "senbokförda verifikatens kredit");
+            .reduce(0L, Math::addExact));
         String description = entries.stream()
             .map(JournalEntry::getDescription)
             .filter(value -> value != null && !value.isBlank())
@@ -418,14 +418,6 @@ public class AccountingPeriodLockService {
   }
 
   private record LateBookingStats(int lateVoucherCount, int longestLagDays, List<LateBookedVoucher> vouchers) {
-  }
-
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Periodstangningen innehaller oren i " + field + ". Kontrollera underlaget innan perioden stangs.");
-    }
-    return ReportAmounts.reportAmount(amountMinor / 100L);
   }
 
 }

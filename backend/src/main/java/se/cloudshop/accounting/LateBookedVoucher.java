@@ -7,8 +7,8 @@ public record LateBookedVoucher(
     LocalDate voucherDate,
     LocalDate bookedDate,
     int lagDays,
-    int debit,
-    int credit,
+    java.math.BigDecimal debit,
+    java.math.BigDecimal credit,
     String description
 ) {
 }

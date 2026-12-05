@@ -70,8 +70,8 @@ public class AccountingExportController {
       csv.append(escape(entry.getDescription())).append(",");
       long debitMinor = entry.getDebitMinorValue();
       long creditMinor = entry.getCreditMinorValue();
-      csv.append(reportWholeKrona(debitMinor, "journalexportens debet")).append(",");
-      csv.append(reportWholeKrona(creditMinor, "journalexportens kredit")).append(",");
+      csv.append(se.cloudshop.money.RequestMoney.csv(debitMinor)).append(",");
+      csv.append(se.cloudshop.money.RequestMoney.csv(creditMinor)).append(",");
       csv.append(debitMinor).append(",");
       csv.append(creditMinor).append(",");
       csv.append(escape(entry.getIntegrityHash())).append("\n");
@@ -790,16 +790,4 @@ public class AccountingExportController {
     return CsvEscaper.escape(value);
   }
 
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Journal export contains ore in " + field + ". Reconcile the voucher before exporting.");
-    }
-    try {
-      return Math.toIntExact(amountMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Journal export amount is outside the supported whole-krona range.", exception);
-    }
-  }
 }
