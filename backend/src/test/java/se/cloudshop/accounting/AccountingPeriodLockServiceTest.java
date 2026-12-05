@@ -158,11 +158,11 @@ class AccountingPeriodLockServiceTest {
     when(receivablesReportService.createAgingReport(any())).thenReturn(new ReceivablesAgingReport(
         LocalDate.now(),
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
         List.of(),
         List.of()
     ));
@@ -559,11 +559,11 @@ class AccountingPeriodLockServiceTest {
     when(receivablesReportService.createAgingReport(lockDate)).thenReturn(new ReceivablesAgingReport(
         lockDate,
         2,
-        1500,
-        400,
-        1100,
-        400,
-        0,
+        new java.math.BigDecimal("1500"),
+        new java.math.BigDecimal("400"),
+        new java.math.BigDecimal("1100"),
+        new java.math.BigDecimal("400"),
+        new java.math.BigDecimal("0"),
         List.of(),
         List.of()
     ));
@@ -572,9 +572,9 @@ class AccountingPeriodLockServiceTest {
 
     assertThat(result.readyToLock()).isTrue();
     assertThat(result.receivablesInvoiceCount()).isEqualTo(2);
-    assertThat(result.receivablesTotalOutstanding()).isEqualTo(1500);
-    assertThat(result.receivablesOverdueOutstanding()).isEqualTo(1100);
-    assertThat(result.receivablesDueSoonOutstanding()).isEqualTo(400);
+    assertThat(result.receivablesTotalOutstanding()).isEqualByComparingTo("1500");
+    assertThat(result.receivablesOverdueOutstanding()).isEqualByComparingTo("1100");
+    assertThat(result.receivablesDueSoonOutstanding()).isEqualByComparingTo("400");
     assertThat(result.warnings())
         .anyMatch(warning -> warning.contains("oppna kundfakturor"))
         .anyMatch(warning -> warning.contains("Forfallna kundfordringar"));

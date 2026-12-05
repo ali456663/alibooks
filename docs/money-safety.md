@@ -316,11 +316,11 @@ Datumkontroll: kundbetalningar, återbetalningar, kostnader och leverantörshän
    och [belopp i momsdeklarationen](https://www4.skatteverket.se/rattsligvagledning/edition/2025.5/410881.html).
    Databas, API, fakturor, kvitton, moms, importer, Stripe,
    aterbetalningar och exporter maste behalla samma exakta belopp hela vagen.
-Kundfakturans centrala berakning avrundar inte langre moms till hela kronor. Om
-exakt moms innehaller oren som den nuvarande kronbaserade faktura- och
-bokforingsmodellen inte kan bevara stoppas fakturan fore sparning och utskick
-med ett tydligt fel. Det ar sakrare an att skapa en faktura med fel total, men
-det ar fortfarande inte en losning for verkliga underlag med oren.
+Kundfakturans moms raknas i oren och avrundas en gang per faktura till hela
+oren (halva uppat). Fakturor, betalningar, krediter, aterbetalningar, export,
+PDF, e-post, kundreskontra och Stripe behaller beloppet exakt i oren (2026-12-05,
+se [oremigreringen](ore-migrering-plan.md), steg 4 kundfakturor). Avrundningsregeln
+ska bekraftas av redovisningskonsult.
 2. **Bredare beloppsmodell:** skydden ovan stoppar for stora rapportsummor, men
    utokar inte rapporternas kapacitet eller ger ore-stod. Frontendens egna analyser
    och ovriga beloppsfloden maste granskas separat. Historisk reskontra och

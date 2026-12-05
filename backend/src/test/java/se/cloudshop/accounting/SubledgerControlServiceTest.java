@@ -177,11 +177,11 @@ class SubledgerControlServiceTest {
   }
 
   private ReceivablesAgingInvoice row(long id, int amount) {
-    return new ReceivablesAgingInvoice(id, "F-" + id, "Test", "", date, date, "SENT", amount, 0, amount, 0, "not-due", "", false);
+    return new ReceivablesAgingInvoice(id, "F-" + id, "Test", "", date, date, "SENT", java.math.BigDecimal.valueOf(amount), java.math.BigDecimal.ZERO, java.math.BigDecimal.valueOf(amount), 0, "not-due", "", false);
   }
 
   private void expectedCustomers(ReceivablesAgingInvoice... rows) {
-    when(receivables.createAgingReport(any())).thenReturn(new ReceivablesAgingReport(date, rows.length, 0, 0, 0, 0, 0, List.of(), List.of(rows)));
+    when(receivables.createAgingReport(any())).thenReturn(new ReceivablesAgingReport(date, rows.length, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, List.of(), List.of(rows)));
   }
 
   private JournalEntry customerEntry(long id, int debit, int credit, LocalDate date) {

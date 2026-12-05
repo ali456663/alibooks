@@ -54,7 +54,7 @@ class ProductControllerTest {
 
     Product updated = productController.updateProduct("Bearer " + authHeaderToken(), 32L, product);
 
-    assertThat(updated.getEffectivePrice()).isEqualTo(1000);
+    assertThat(updated.getEffectivePrice()).isEqualByComparingTo("1000");
     verify(auditService).record(
         eq("service"),
         eq("product"),

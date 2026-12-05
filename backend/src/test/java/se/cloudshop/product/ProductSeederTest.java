@@ -38,7 +38,7 @@ class ProductSeederTest {
     when(repository.save(any(Product.class))).thenAnswer(invocation -> {
       Product product = invocation.getArgument(0);
       product.validateMoneyShadow();
-      assertThat(product.getPriceMinor()).isEqualTo(product.getPrice() * 100L);
+      assertThat(product.getPriceMinor()).isEqualTo(product.getPrice().movePointRight(2).longValueExact());
       return product;
     });
 

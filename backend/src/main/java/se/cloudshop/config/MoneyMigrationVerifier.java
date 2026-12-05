@@ -42,9 +42,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new RequiredTrigger("products", "products_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("products", "a_products_money_integrity_guard", "guard_product_money_integrity"),
       new RequiredTrigger("customer_orders", "customer_orders_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("customer_orders", "a_customer_orders_money_integrity_guard", "guard_customer_order_money_integrity"),
+      new RequiredTrigger("customer_orders", "a_customer_orders_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("invoice_payments", "invoice_payments_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("invoice_payments", "a_invoice_payment_money_integrity_guard", "guard_customer_payment_money_integrity"),
+      new RequiredTrigger("invoice_payments", "a_invoice_payment_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("supplier_invoices", "supplier_invoices_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("supplier_invoice_payments", "supplier_invoice_payments_money_shadow_sync", "sync_supplier_payment_shadow_fields"),
@@ -74,16 +74,16 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
   );
 
   private static final List<MoneyColumn> MONEY_COLUMNS = List.of(
-      new MoneyColumn("products", "price", "price_minor"),
-      new MoneyColumn("products", "discount_price", "discount_price_minor"),
-      new MoneyColumn("customer_orders", "ordinary_price", "ordinary_price_minor"),
-      new MoneyColumn("customer_orders", "discount_amount", "discount_amount_minor"),
-      new MoneyColumn("customer_orders", "net_amount", "net_amount_minor"),
-      new MoneyColumn("customer_orders", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("customer_orders", "total_amount", "total_amount_minor"),
-      new MoneyColumn("customer_orders", "paid_amount", "paid_amount_minor"),
-      new MoneyColumn("customer_orders", "refunded_amount", "refunded_amount_minor"),
-      new MoneyColumn("invoice_payments", "amount", "amount_minor"),
+      new MoneyColumn("products", "price", "price_minor", true),
+      new MoneyColumn("products", "discount_price", "discount_price_minor", true),
+      new MoneyColumn("customer_orders", "ordinary_price", "ordinary_price_minor", true),
+      new MoneyColumn("customer_orders", "discount_amount", "discount_amount_minor", true),
+      new MoneyColumn("customer_orders", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("customer_orders", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("customer_orders", "total_amount", "total_amount_minor", true),
+      new MoneyColumn("customer_orders", "paid_amount", "paid_amount_minor", true),
+      new MoneyColumn("customer_orders", "refunded_amount", "refunded_amount_minor", true),
+      new MoneyColumn("invoice_payments", "amount", "amount_minor", true),
       new MoneyColumn("supplier_invoices", "total_amount", "total_amount_minor", true),
       new MoneyColumn("supplier_invoices", "vat_amount", "vat_amount_minor", true),
       new MoneyColumn("supplier_invoices", "net_amount", "net_amount_minor", true),
@@ -121,6 +121,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new NumericTable("supplier_invoices", List.of("total_amount", "vat_amount", "net_amount", "paid_amount")),
       new NumericTable("supplier_invoice_payments", List.of("amount")),
       new NumericTable("card_purchases", List.of("net_amount", "vat_amount", "total_amount")),
+      new NumericTable("products", List.of("price", "discount_price")),
+      new NumericTable("customer_orders", List.of("ordinary_price", "discount_amount", "net_amount", "vat_amount", "total_amount", "paid_amount", "refunded_amount")),
+      new NumericTable("invoice_payments", List.of("amount")),
       new NumericTable("bank_reconciliation_entries", List.of("amount")));
   private static final List<String> REQUIRED_CHECK_NAMES = requiredCheckNames();
 
@@ -484,7 +487,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'bank-numeric-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'card-numeric-v1')",
+            + "WHERE migration_key = 'card-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'invoice-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -647,6 +652,8 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "WHERE migration_key = 'bank-numeric-v1') "
               + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
               + "WHERE migration_key = 'card-numeric-v1') "
+              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+              + "WHERE migration_key = 'invoice-numeric-v1') "
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {

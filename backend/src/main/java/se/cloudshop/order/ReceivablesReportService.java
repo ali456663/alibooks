@@ -1,7 +1,7 @@
 package se.cloudshop.order;
 
-import static se.cloudshop.accounting.ReportAmounts.reportAmount;
 
+import se.cloudshop.money.ReportMoney;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
@@ -37,7 +37,7 @@ public class ReceivablesReportService {
     List<ReceivablesAgingInvoice> invoices = allInvoices.stream()
         .filter(invoice -> !invoice.isCreditInvoice() && !"DRAFT".equals(invoice.getStatus()))
         .map(invoice -> toAgingInvoice(invoice, asOf, credits.getOrDefault(invoice.getId(), List.of())))
-        .filter(invoice -> invoice.remainingAmount() > 0)
+        .filter(invoice -> invoice.remainingAmount().signum() > 0)
         .sorted(Comparator
             .comparing((ReceivablesAgingInvoice invoice) -> invoice.dueDate() == null)
             .thenComparing(invoice -> invoice.dueDate() == null ? LocalDate.MAX : invoice.dueDate())
@@ -59,27 +59,23 @@ public class ReceivablesReportService {
         .map(entry -> entry.getValue().toBucket(entry.getKey()))
         .toList();
 
-    int totalOutstanding = reportAmount(invoices.stream().mapToLong(ReceivablesAgingInvoice::remainingAmount).sum());
-    int overdueOutstanding = reportAmount(invoices.stream()
+    java.math.BigDecimal totalOutstanding = sum(invoices.stream().map(ReceivablesAgingInvoice::remainingAmount));
+    java.math.BigDecimal overdueOutstanding = sum(invoices.stream()
         .filter(invoice -> invoice.daysOverdue() > 0)
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
-    int notDueOutstanding = reportAmount(invoices.stream()
+        .map(ReceivablesAgingInvoice::remainingAmount));
+    java.math.BigDecimal notDueOutstanding = sum(invoices.stream()
         .filter(invoice -> invoice.daysOverdue() <= 0 && invoice.dueDate() != null)
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
-    int noDueDateOutstanding = reportAmount(invoices.stream()
+        .map(ReceivablesAgingInvoice::remainingAmount));
+    java.math.BigDecimal noDueDateOutstanding = sum(invoices.stream()
         .filter(invoice -> invoice.dueDate() == null)
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
-    int dueSoonOutstanding = reportAmount(invoices.stream()
+        .map(ReceivablesAgingInvoice::remainingAmount));
+    java.math.BigDecimal dueSoonOutstanding = sum(invoices.stream()
         .filter(invoice -> invoice.dueDate() != null)
         .filter(invoice -> {
           long daysUntilDue = ChronoUnit.DAYS.between(asOf, invoice.dueDate());
           return daysUntilDue >= 0 && daysUntilDue <= 5;
         })
-        .mapToLong(ReceivablesAgingInvoice::remainingAmount)
-        .sum());
+        .map(ReceivablesAgingInvoice::remainingAmount));
 
     return new ReceivablesAgingReport(
         asOf,
@@ -95,8 +91,8 @@ public class ReceivablesReportService {
   }
 
   private ReceivablesAgingInvoice toAgingInvoice(Order invoice, LocalDate asOf, List<Order> credits) {
-    long totalAmountMinor = minorOrWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount());
-    long savedPaidAmountMinor = minorOrWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount());
+    long totalAmountMinor = invoice.totalAmountMinorValue();
+    long savedPaidAmountMinor = invoice.paidAmountMinorValue();
     if (!List.of("SENT", "PARTIALLY_PAID", "PAID", "CREDITED").contains(String.valueOf(invoice.getStatus()))
         || ("PAID".equals(invoice.getStatus()) && savedPaidAmountMinor != totalAmountMinor)
         || ("SENT".equals(invoice.getStatus()) && savedPaidAmountMinor != 0)
@@ -107,7 +103,7 @@ public class ReceivablesReportService {
     LocalDate closedDate = null;
     if ("CREDITED".equals(invoice.getStatus())) {
       if (credits.size() != 1 || credits.get(0).getInvoiceDate() == null || !"SENT".equals(credits.get(0).getStatus())
-          || minorOrWholeKrona(credits.get(0).getTotalAmountMinor(), credits.get(0).getTotalAmount()) != -totalAmountMinor) {
+          || credits.get(0).totalAmountMinorValue() != -totalAmountMinor) {
         throw SettlementSnapshot.incomplete();
       }
       closedDate = credits.get(0).getInvoiceDate();
@@ -117,7 +113,7 @@ public class ReceivablesReportService {
     SettlementSnapshot.MinorSettlement balance = SettlementSnapshot.atMinor(totalAmountMinor, savedPaidAmountMinor,
         invoice.getInvoiceDate(), closedDate, invoice.getPayments().stream()
             .map(payment -> new SettlementSnapshot.MinorPayment(payment.getPaymentDate(),
-                payment.getAmountMinor() == null ? Math.multiplyExact((long) payment.getAmount(), 100L) : payment.getAmountMinor())).toList(), asOf);
+                payment.getAmountMinorValue())).toList(), asOf);
     long daysOverdue = invoice.getDueDate() == null ? 0 : ChronoUnit.DAYS.between(invoice.getDueDate(), asOf);
     String bucketKey = bucketKey(invoice.getDueDate(), daysOverdue);
     String bucketTitle = bucketTitle(bucketKey);
@@ -135,9 +131,9 @@ public class ReceivablesReportService {
         invoice.getInvoiceDate(),
         invoice.getDueDate(),
         balance.paidAmountMinor() > 0 ? "PARTIALLY_PAID" : "SENT",
-        reportWholeKrona(totalAmountMinor, "fakturans totalbelopp"),
-        reportWholeKrona(balance.paidAmountMinor(), "fakturans betalda belopp"),
-        reportWholeKrona(balance.remainingAmountMinor(), "fakturans kvarvarande belopp"),
+        ReportMoney.kronor(totalAmountMinor),
+        ReportMoney.kronor(balance.paidAmountMinor()),
+        ReportMoney.kronor(balance.remainingAmountMinor()),
         Math.max(daysOverdue, 0),
         bucketKey,
         bucketTitle,
@@ -179,22 +175,14 @@ public class ReceivablesReportService {
     summaries.put(key, new BucketSummary(title));
   }
 
-  private long minorOrWholeKrona(Long minor, int wholeKrona) {
-    return minor == null ? Math.multiplyExact((long) wholeKrona, 100L) : minor;
-  }
-
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Kundreskontran innehaller ore i " + field + ". Rapporten har stoppats for att undvika avrundningsfel.");
-    }
-    return reportAmount(amountMinor / 100L);
+  private static java.math.BigDecimal sum(java.util.stream.Stream<java.math.BigDecimal> amounts) {
+    return amounts.reduce(ReportMoney.kronor(0L), java.math.BigDecimal::add);
   }
 
   private static class BucketSummary {
     private final String title;
     private int invoiceCount;
-    private long totalRemaining;
+    private java.math.BigDecimal totalRemaining = ReportMoney.kronor(0L);
     private LocalDate oldestDueDate;
 
     BucketSummary(String title) {
@@ -203,14 +191,14 @@ public class ReceivablesReportService {
 
     void add(ReceivablesAgingInvoice invoice) {
       invoiceCount++;
-      totalRemaining += invoice.remainingAmount();
+      totalRemaining = totalRemaining.add(invoice.remainingAmount());
       if (invoice.dueDate() != null && (oldestDueDate == null || invoice.dueDate().isBefore(oldestDueDate))) {
         oldestDueDate = invoice.dueDate();
       }
     }
 
     ReceivablesAgingBucket toBucket(String key) {
-      return new ReceivablesAgingBucket(key, title, invoiceCount, reportAmount(totalRemaining), oldestDueDate);
+      return new ReceivablesAgingBucket(key, title, invoiceCount, totalRemaining, oldestDueDate);
     }
   }
 }

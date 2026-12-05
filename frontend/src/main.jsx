@@ -526,6 +526,24 @@ function serviceHasInvoicePrice(service) {
   return serviceEffectivePrice(service) > 0;
 }
 
+// Invoice VAT in ore: net times the rate, rounded once per invoice to whole ore,
+// half away from zero. Same rule as the backend (Order.calculateAmounts).
+function oreRoundedVat(netAmount, vatPercent) {
+  const rate = Number(vatPercent);
+  let netMinor;
+  try {
+    netMinor = toMinor(netAmount);
+  } catch {
+    return null;
+  }
+  const numerator = Math.abs(netMinor) * rate;
+  if (!Number.isSafeInteger(rate) || rate < 0 || !Number.isSafeInteger(numerator + 50)) {
+    return null;
+  }
+  const vatMinor = Math.floor((numerator + 50) / 100);
+  return (netMinor < 0 ? -vatMinor : vatMinor) / 100;
+}
+
 function exactWholeKronaVat(netAmount, vatPercent) {
   const net = Number(netAmount);
   const rate = Number(vatPercent);
@@ -590,13 +608,13 @@ function invoicePreviewFor(service, quantityValue) {
   }
 
   const quantity = Math.max(Number(quantityValue || 1), 1);
-  const ordinaryPrice = (service.price || 0) * quantity;
-  const netAmount = serviceEffectivePrice(service) * quantity;
-  const discountAmount = Math.max(ordinaryPrice - netAmount, 0);
+  const ordinaryPrice = (toMinor(service.price || 0) * quantity) / 100;
+  const netAmount = (toMinor(serviceEffectivePrice(service)) * quantity) / 100;
+  const discountAmount = Math.max(toMinor(ordinaryPrice) - toMinor(netAmount), 0) / 100;
   const vatPercent = Number(service.vatPercent ?? 25);
-  const vatAmount = exactWholeKronaVat(netAmount, vatPercent);
+  const vatAmount = oreRoundedVat(netAmount, vatPercent);
   const vatError = vatAmount === null;
-  const totalAmount = vatError ? null : netAmount + vatAmount;
+  const totalAmount = vatError ? null : addMoney(netAmount, vatAmount);
 
   return {
     quantity,
@@ -616,7 +634,7 @@ function invoiceVatAmount(item) {
     return Number(item.vatAmount) || 0;
   }
 
-  const calculatedVat = exactWholeKronaVat(
+  const calculatedVat = oreRoundedVat(
     invoiceNetAmount(item),
     Number(item.vatPercent ?? item.product?.vatPercent ?? 25)
   );
@@ -624,14 +642,14 @@ function invoiceVatAmount(item) {
 }
 
 function invoiceExpectedVat(item) {
-  return exactWholeKronaVat(
+  return oreRoundedVat(
     invoiceNetAmount(item),
     Number(item.vatPercent ?? item.product?.vatPercent ?? 25)
   );
 }
 
 function invoiceTotalAmount(item) {
-  return item.totalAmount || invoiceNetAmount(item) + invoiceVatAmount(item);
+  return item.totalAmount || addMoney(invoiceNetAmount(item), invoiceVatAmount(item));
 }
 
 function invoiceOrdinaryPrice(item) {
@@ -639,7 +657,7 @@ function invoiceOrdinaryPrice(item) {
 }
 
 function invoiceDiscountAmount(item) {
-  return item.discountAmount || Math.max(invoiceOrdinaryPrice(item) - invoiceNetAmount(item), 0);
+  return item.discountAmount || Math.max(toMinor(invoiceOrdinaryPrice(item)) - toMinor(invoiceNetAmount(item)), 0) / 100;
 }
 
 function invoicePaidAmount(item) {
@@ -655,7 +673,7 @@ function invoiceRemainingAmount(item) {
     return 0;
   }
 
-  return Math.max(invoiceTotalAmount(item) - invoicePaidAmount(item), 0);
+  return Math.max(toMinor(invoiceTotalAmount(item)) - toMinor(invoicePaidAmount(item)), 0) / 100;
 }
 
 function invoiceHasRegisteredPayment(item) {
@@ -667,7 +685,7 @@ function invoiceRefundableAmount(item) {
     return 0;
   }
 
-  return Math.max(invoicePaidAmount(item) - invoiceRefundedAmount(item), 0);
+  return Math.max(toMinor(invoicePaidAmount(item)) - toMinor(invoiceRefundedAmount(item)), 0) / 100;
 }
 
 function invoiceCanBeCredited(item) {
@@ -4908,13 +4926,13 @@ function App() {
     const quantity = Math.max(1, Number(job.quantity || 1));
     const unitPrice = Number(job.unitPrice ?? serviceEffectivePrice(service) ?? 0);
     const vatPercent = Number(job.vatPercent ?? service?.vatPercent ?? 25);
-    const rawNetAmount = unitPrice * quantity;
-    const amountError = !Number.isSafeInteger(rawNetAmount);
-    const netAmount = amountError ? 0 : rawNetAmount;
-    const exactVatAmount = exactWholeKronaVat(netAmount, vatPercent);
+    const rawNetMinor = toMinor(unitPrice) * quantity;
+    const amountError = !Number.isSafeInteger(rawNetMinor);
+    const netAmount = amountError ? 0 : rawNetMinor / 100;
+    const exactVatAmount = oreRoundedVat(netAmount, vatPercent);
     const vatError = amountError || exactVatAmount === null;
     const vatAmount = vatError ? 0 : exactVatAmount;
-    const totalAmount = netAmount + vatAmount;
+    const totalAmount = addMoney(netAmount, vatAmount);
     const laborPercent = Math.min(100, Math.max(0, Number(job.laborPercent ?? 100)));
     const laborAmount = Math.round(totalAmount * (laborPercent / 100));
     const deductionPercent = serviceJobRutRotPercent(job.rutRotType);
@@ -6437,35 +6455,32 @@ function App() {
     setError("");
     setServiceMessage("");
 
-    const price = Number(servicePrice || 0);
-    const discountPrice = Number(serviceDiscountPrice || 0);
+    const priceMinor = parseOreInput(servicePrice);
+    const discountPriceMinor = parseOreInput(serviceDiscountPrice);
+    const price = priceMinor === null ? null : priceMinor / 100;
+    const discountPrice = discountPriceMinor === null ? null : discountPriceMinor / 100;
 
     if (serviceName.trim().length < 2) {
       setError(language === "sv" ? "Tjanstens namn maste innehalla minst 2 tecken." : "Service name must contain at least 2 characters.");
       return;
     }
 
-    if (price <= 0) {
+    if (priceMinor === null) {
+      setError(language === "sv" ? "Ordinarie pris maste vara ett belopp med hogst tva decimaler." : "Ordinary price must be an amount with at most two decimals.");
+      return;
+    }
+
+    if (priceMinor <= 0) {
       setError(language === "sv" ? "Ordinarie pris maste vara storre an 0." : "Ordinary price must be greater than 0.");
       return;
     }
 
-    if (!Number.isSafeInteger(price)) {
-      setError(language === "sv" ? "Ordinarie pris maste anges i hela kronor." : "Ordinary price must be entered in whole kronor.");
+    if (discountPriceMinor === null) {
+      setError(language === "sv" ? "Rabattpris maste vara ett belopp med hogst tva decimaler och inte negativt." : "Discount price must be a non-negative amount with at most two decimals.");
       return;
     }
 
-    if (discountPrice < 0) {
-      setError(language === "sv" ? "Rabattpris kan inte vara negativt." : "Discount price cannot be negative.");
-      return;
-    }
-
-    if (!Number.isSafeInteger(discountPrice)) {
-      setError(language === "sv" ? "Rabattpris maste anges i hela kronor." : "Discount price must be entered in whole kronor.");
-      return;
-    }
-
-    if (discountPrice > 0 && discountPrice >= price) {
+    if (discountPriceMinor > 0 && discountPriceMinor >= priceMinor) {
       setError(language === "sv" ? "Rabattpriset maste vara lagre an ordinarie pris." : "Discount price must be lower than ordinary price.");
       return;
     }
@@ -6583,7 +6598,10 @@ function App() {
     const paymentDate = paymentOverride.paymentDate || paymentDates[id] || new Date().toISOString().slice(0, 10);
     const invoiceToPay = invoices.find((item) => item.id === id);
     const remainingAmount = invoiceRemainingAmount(invoiceToPay || {});
-    const paidAmount = Number(paymentOverride.paidAmount ?? paymentAmounts[id] ?? remainingAmount);
+    // Amounts are handled in ore: a typed "84,87" becomes 8487 ore and is sent as 84.87 exactly.
+    const paidInput = paymentOverride.paidAmount ?? paymentAmounts[id] ?? remainingAmount;
+    const paidMinor = typeof paidInput === "number" ? toMinor(paidInput) : parseOreInput(paidInput);
+    const paidAmount = paidMinor === null ? null : paidMinor / 100;
     const paymentReference = paymentOverride.paymentReference || paymentReferences[id] || "";
 
     if (status.toLowerCase() === "sent" && invoiceToPay && !invoiceCanBeMarkedSent(invoiceToPay)) {
@@ -6611,12 +6629,12 @@ function App() {
       return;
     }
 
-    if (isPaid && (!Number.isSafeInteger(paidAmount) || paidAmount <= 0)) {
-      setError(language === "sv" ? "Ange ett positivt betalningsbelopp i hela kronor." : "Enter a positive payment amount in whole SEK.");
+    if (isPaid && (paidMinor === null || paidMinor <= 0)) {
+      setError(language === "sv" ? "Ange ett positivt betalningsbelopp med hogst tva decimaler." : "Enter a positive payment amount with at most two decimals.");
       return;
     }
 
-    if (isPaid && paidAmount > remainingAmount) {
+    if (isPaid && paidMinor > toMinor(remainingAmount)) {
       setError(language === "sv" ? "Betalt belopp kan inte vara storre an kvar att betala." : "Paid amount cannot be greater than remaining amount.");
       return;
     }
@@ -6658,7 +6676,9 @@ function App() {
     const id = item?.id;
     const refundableAmount = invoiceRefundableAmount(item || {});
     const refundDate = refundDates[id] || new Date().toISOString().slice(0, 10);
-    const refundAmount = Number(refundAmounts[id] ?? refundableAmount);
+    const refundInput = refundAmounts[id] ?? refundableAmount;
+    const refundMinor = typeof refundInput === "number" ? toMinor(refundInput) : parseOreInput(refundInput);
+    const refundAmount = refundMinor === null ? null : refundMinor / 100;
     const refundReference = refundReferences[id] || "";
 
     if (!id) {
@@ -6680,12 +6700,12 @@ function App() {
       return;
     }
 
-    if (!Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
-      setError(language === "sv" ? "Ange ett positivt aterbetalningsbelopp i hela kronor." : "Enter a positive refund amount in whole SEK.");
+    if (refundMinor === null || refundMinor <= 0) {
+      setError(language === "sv" ? "Ange ett positivt aterbetalningsbelopp med hogst tva decimaler." : "Enter a positive refund amount with at most two decimals.");
       return;
     }
 
-    if (refundAmount > refundableAmount) {
+    if (refundMinor > toMinor(refundableAmount)) {
       setError(language === "sv" ? "Aterbetalningsbelopp kan inte vara storre an kvar att aterbetala." : "Refund amount cannot be greater than refundable amount.");
       return;
     }
@@ -18772,8 +18792,8 @@ function App() {
   const invoiceTotalMismatchIssues = invoices.filter((item) => {
     const storedTotal = Number(item.totalAmount || 0);
     if (!storedTotal) return false;
-    const expectedTotal = invoiceNetAmount(item) + invoiceVatAmount(item);
-    return Math.abs(storedTotal - expectedTotal) > 1;
+    // Ore are exact: net + VAT must equal the stored total to the ore.
+    return toMinor(storedTotal) !== toMinor(invoiceNetAmount(item)) + toMinor(invoiceVatAmount(item));
   });
   const invoiceVatMismatchIssues = invoices.filter((item) => {
     const storedVat = item.vatAmount === null || item.vatAmount === undefined || item.vatAmount === ""
@@ -18783,9 +18803,9 @@ function App() {
     if (expectedVat === null) {
       return invoiceNetAmount(item) !== 0 && Number(item.vatPercent ?? item.product?.vatPercent ?? 25) !== 0;
     }
-    return storedVat === null ? expectedVat !== 0 : storedVat !== expectedVat;
+    return storedVat === null ? expectedVat !== 0 : toMinor(storedVat) !== toMinor(expectedVat);
   });
-  const overpaidInvoiceIssues = invoices.filter((item) => invoicePaidAmount(item) > invoiceTotalAmount(item));
+  const overpaidInvoiceIssues = invoices.filter((item) => toMinor(invoicePaidAmount(item)) > toMinor(invoiceTotalAmount(item)));
   const negativeInvoiceIssues = invoices.filter((item) => invoiceNetAmount(item) < 0 || invoiceVatAmount(item) < 0 || invoiceTotalAmount(item) < 0);
   const expenseTotalMismatchIssues = expenses.filter((expense) => {
     // Ore are exact: net + VAT must equal the total to the ore.
@@ -32285,6 +32305,7 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={servicePrice}
                     onChange={(event) => setServicePrice(event.target.value)}
                     placeholder="2469"
@@ -32296,6 +32317,7 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={serviceDiscountPrice}
                     onChange={(event) => setServiceDiscountPrice(event.target.value)}
                     placeholder="2215"
@@ -36233,9 +36255,9 @@ function App() {
                                 {language === "sv" ? "Belopp" : "Amount"}
                                 <input
                                   type="number"
-                                  min="1"
+                                  min="0.01"
                                   max={invoiceRefundableAmount(item)}
-                                  step="1"
+                                  step="0.01"
                                   value={refundAmounts[item.id] ?? invoiceRefundableAmount(item)}
                                   onChange={(event) => setRefundAmounts({ ...refundAmounts, [item.id]: event.target.value })}
                                   disabled={!token}
@@ -36301,6 +36323,8 @@ function App() {
                         {language === "sv" ? "Belopp" : "Amount"}
                         <input
                           type="number"
+                          step="0.01"
+                          min="0.01"
                           value={paymentAmounts[item.id] ?? invoiceRemainingAmount(item)}
                           onChange={(event) => setPaymentAmounts({ ...paymentAmounts, [item.id]: event.target.value })}
                           disabled={!token || !invoiceCanReceivePayment(item)}

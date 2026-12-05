@@ -455,6 +455,42 @@ exakt, bokfors med 2890 kredit 61,60 och 2641 debet 12,32, databasvakten
 nekar en felaktig skugga. Mot utvecklingsdatabasen skapades och bokfordes
 samma kortkop via API:t och periodkontrollen svarar 200.
 
+## Steg 4: kundfakturor, kundbetalningar, kredit och produkter
+
+- `products` (pris, rabattpris), `customer_orders` (sju beloppskolumner) och
+  `invoice_payments` (belopp) ar `numeric(19,2)` med exakta oreskuggor
+  (ledgernyckel `invoice-numeric-v1`, decimalvakt i databasen). Schemapatchen
+  avrundar aldrig: en rad med fler an tva decimaler stoppar uppstarten.
+- Produktpris och rabatt tas med hogst tva decimaler (400 annars).
+- Fakturans moms raknas i oren och avrundas en gang per faktura, halva uppat
+  (half away from zero), fran nettot i oren. Exempel: 3 x 49,30 = 147,90,
+  moms 25 % = 36,975 -> 36,98, total 184,88. Redovisningskonsult ska bekrafta
+  regeln (se nedan).
+- Inbetalning, aterbetalning, kreditfaktura, pamminnelse, export (CSV med
+  kronor och oren samt orekolumner), PDF, e-post (`{belopp}` med decimalkomma),
+  kundreskontra och Stripe (webhookens `amount_total` ar redan i oren) gar
+  exakt i oren. Alla tidigare stopp "innehaller oren" for kundfakturor ar borta.
+- Metoder som tidigare tog hela kronor och nu tar oren har bytt namn till
+  `*Minor`, sa att gamla anrop inte kan kompilera och tyst skicka kronor.
+- Belopp over det gamla intervallet (Integer.MAX_VALUE kronor) stoppas med ett
+  tydligt fel; rapportsummor over gransen ger 422 `REPORT_AMOUNT_LIMIT`.
+- Gransnittet tar decimaler i pris-, rabatt-, betalnings- och
+  aterbetalningsfalten och jamfor belopp i oren.
+
+### Att bekrafta med redovisningskonsult (oppet)
+
+- Fakturamoms avrundas till hela oren, halva uppat, en gang per faktura (inte
+  per rad).
+
+### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
+
+674 enhetstester, 359 databastester, 218 JS-tester och alla frontendkontroller
+grona. Databastest: produkt 49,30 x 3 ger 147,90 / 36,98 / 184,88; delbetalning
+84,87 och restbetalning 100,01 bokfors exakt; betalning 0,001 nekas med 400;
+kreditfaktura -184,88 och aterbetalning 0,88 bokfors exakt; Stripe-betalning
+50,01 (5001 oren) bokfors exakt. Mot utvecklingsdatabasen skapades produkten
+och fakturan via API:t med samma belopp (testdata togs bort efterat).
+
 ## Steg 5: overgang (checklista)
 
 `MoneyMigrationVerifier` satter `readyForAuthoritativeCutover=true` forst nar
@@ -469,7 +505,8 @@ alla tre villkoren nedan ar uppfyllda. Status syns i penningkontrollens
    revisionsloggen och deklarationens rutor.
 2. **Sju dygn i foljd med felfria fullkontroller** (UTC-dygn, `issue_count=0`)
    i produktion, alla efter den senaste schemaandringen
-   (`expense-numeric-v1`, `supplier-numeric-v1` och kommande nycklar). Kontrollen kors vid uppstart
+   (`expense-numeric-v1`, `supplier-numeric-v1`, `card-numeric-v1`,
+   `invoice-numeric-v1` och kommande nycklar). Kontrollen kors vid uppstart
    och nattligen; ett enda blockerat korning nollstaller raknaren.
 3. **Restore-repetition.** Kor `scripts/backup-restore-verify.mjs` mot en
    farsk produktionskopia enligt [backup och restore](backup-restore-runbook.md).

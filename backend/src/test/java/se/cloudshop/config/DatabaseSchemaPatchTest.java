@@ -106,7 +106,13 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate, times(1)).execute(contains("CREATE TABLE IF NOT EXISTS money_migration_checks"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_issues ADD COLUMN IF NOT EXISTS run_id"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_checks ADD COLUMN IF NOT EXISTS run_id"));
-    verify(jdbcTemplate, times(21)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(22)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE customer_orders ALTER COLUMN ordinary_price TYPE numeric(19,2) USING CAST(ordinary_price AS numeric(19,2))"));
+    verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric(19,2) USING CAST(amount AS numeric(19,2))"));
+    verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE products ALTER COLUMN price TYPE numeric(19,2) USING CAST(price AS numeric(19,2))"));
+    verify(jdbcTemplate, times(1)).execute(contains("VALUES ('invoice-numeric-v1', 'whole-krona', 'numeric-19-2')"));
+    verify(jdbcTemplate, times(1)).execute(contains("ON customer_orders FOR EACH ROW EXECUTE FUNCTION guard_decimal_money_integrity('ordinary_price'"));
+    verify(jdbcTemplate, times(1)).execute(contains("ON invoice_payments FOR EACH ROW EXECUTE FUNCTION guard_decimal_money_integrity('amount', 'amount_minor')"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE card_purchases ALTER COLUMN total_amount TYPE numeric(19,2) USING CAST(total_amount AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('card-numeric-v1', 'whole-krona', 'numeric-19-2')"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE bank_reconciliation_entries ALTER COLUMN amount TYPE numeric(19,2) USING CAST(amount AS numeric(19,2))"));
@@ -115,7 +121,7 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('journal-entry-numeric-v1', 'whole-krona', 'numeric-19-2')"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE expenses ALTER COLUMN net_amount TYPE numeric(19,2) USING CAST(net_amount AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('expense-numeric-v1', 'whole-krona', 'numeric-19-2')"));
-    verify(jdbcTemplate, times(1)).execute(contains("ALTER COLUMN paid_amount TYPE numeric(19,2) USING CAST(paid_amount AS numeric(19,2))"));
+    verify(jdbcTemplate, times(2)).execute(contains("ALTER COLUMN paid_amount TYPE numeric(19,2) USING CAST(paid_amount AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE supplier_invoice_payments ALTER COLUMN amount TYPE numeric(19,2) USING CAST(amount AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('supplier-numeric-v1', 'whole-krona', 'numeric-19-2')"));
     // Expenses and card purchases share the net/VAT/total guard arguments.
@@ -178,11 +184,11 @@ class DatabaseSchemaPatchTest {
             && statement.contains("EXECUTE FUNCTION guard_operational_money_integrity("))
         .hasSize(4)
         .allMatch(statement -> statement.contains("BEFORE INSERT OR UPDATE"));
-    // Expenses, supplier invoices, bank rows and card purchases hold ore since step 4 and use the two-decimal guard instead.
+    // Expenses, supplier invoices, bank rows, card purchases, customer invoices and their payments hold ore since step 4 and use the two-decimal guard.
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("CREATE TRIGGER a_")
             && statement.contains("EXECUTE FUNCTION guard_decimal_money_integrity("))
-        .hasSize(4)
+        .hasSize(6)
         .contains("CREATE TRIGGER a_expenses_money_integrity_guard BEFORE INSERT OR UPDATE ON expenses FOR EACH ROW "
             + "EXECUTE FUNCTION guard_decimal_money_integrity('net_amount', 'net_amount_minor', 'vat_amount', "
             + "'vat_amount_minor', 'total_amount', 'total_amount_minor')")

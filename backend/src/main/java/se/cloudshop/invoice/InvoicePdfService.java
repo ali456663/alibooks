@@ -203,31 +203,27 @@ public class InvoicePdfService {
   }
 
   private long netAmountMinor(Order invoice) {
-    return minorOrWholeKrona(invoice.getNetAmountMinor(), invoice.getNetAmount());
+    return invoice.netAmountMinorValue();
   }
 
   private long vatAmountMinor(Order invoice) {
-    return minorOrWholeKrona(invoice.getVatAmountMinor(), invoice.getVatAmount());
+    return invoice.vatAmountMinorValue();
   }
 
   private long totalAmountMinor(Order invoice) {
-    return minorOrWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount());
+    return invoice.totalAmountMinorValue();
   }
 
   private long paidAmountMinor(Order invoice) {
-    return minorOrWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount());
+    return invoice.paidAmountMinorValue();
   }
 
   private long ordinaryPriceMinor(Order invoice) {
-    return minorOrWholeKrona(invoice.getOrdinaryPriceMinor(), invoice.getOrdinaryPrice());
+    return invoice.ordinaryPriceMinorValue();
   }
 
   private long discountAmountMinor(Order invoice) {
-    return minorOrWholeKrona(invoice.getDiscountAmountMinor(), invoice.getDiscountAmount());
-  }
-
-  private long minorOrWholeKrona(Long minor, int wholeKrona) {
-    return minor == null ? Math.multiplyExact((long) wholeKrona, 100L) : minor;
+    return invoice.discountAmountMinorValue();
   }
 
   private String formatSek(long minor) {

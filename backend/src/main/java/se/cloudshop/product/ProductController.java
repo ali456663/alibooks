@@ -70,8 +70,8 @@ public class ProductController {
         product.getId(),
         action,
         product.getName(),
-        message,
-        product.getEffectivePrice(),
+        message + se.cloudshop.money.RequestMoney.exactNote(product.getEffectivePriceMinor()),
+        se.cloudshop.money.RequestMoney.auditKronor(product.getEffectivePriceMinor()),
         authorizationHeader
     );
   }

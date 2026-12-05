@@ -38,7 +38,7 @@ public class SubledgerControlService {
     String method = settings.findById(1L).orElseThrow(() -> new ResponseStatusException(
         HttpStatus.CONFLICT, "Accounting settings must exist before reconciliation.")).getAccountingMethod();
     Map<Long, Long> customerBalances = new LinkedHashMap<>();
-    receivables.createAgingReport(asOf).invoices().forEach(row -> addBalance(customerBalances, row.invoiceId(), Math.multiplyExact((long) row.remainingAmount(), 100L)));
+    receivables.createAgingReport(asOf).invoices().forEach(row -> addBalance(customerBalances, row.invoiceId(), se.cloudshop.money.OreMath.toMinor(row.remainingAmount())));
     Map<Long, Long> supplierBalances = new LinkedHashMap<>();
     payables.createAgingReport(asOf).invoices().forEach(row -> addBalance(supplierBalances, row.invoiceId(), row.remainingAmountMinor()));
     List<JournalEntry> entries = journal.findAll();

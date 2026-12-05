@@ -16,16 +16,17 @@ class ReceivablesReportServiceTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
-  void rejectsBucketOrReportOverflow(boolean sameBucket) {
+  void sumsBucketsAndReportBeyondTheOldWholeKronaRangeExactly(boolean sameBucket) {
     Product product = new Product("Test", "Test", 1000);
     Order first = invoice(1L, "F-1", product, LocalDate.now().plusDays(2), "SENT");
     Order second = invoice(2L, "F-2", product, sameBucket ? first.getDueDate() : LocalDate.now().minusDays(60), "SENT");
     first.setAmounts(1_500_000_000, 0, 1_500_000_000);
     second.setAmounts(1_500_000_000, 0, 1_500_000_000);
     when(orderRepository.findAll()).thenReturn(List.of(first, second));
-    org.assertj.core.api.Assertions.assertThatThrownBy(() -> receivablesReportService.createAgingReport(LocalDate.now()))
-        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
-            e -> assertThat(e.getStatusCode().value()).isEqualTo(422));
+    ReceivablesAgingReport report = receivablesReportService.createAgingReport(LocalDate.now());
+    assertThat(report.totalOutstanding()).isEqualByComparingTo("3000000000");
+    assertThat(report.buckets().stream().map(ReceivablesAgingBucket::totalRemaining)
+        .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add)).isEqualByComparingTo("3000000000");
   }
 
   private final OrderRepository orderRepository = mock(OrderRepository.class);
@@ -34,15 +35,15 @@ class ReceivablesReportServiceTest {
   @Test
   void reconstructsPaidInvoiceBeforePartialAndFinalPayment() {
     Order order = invoice(1L, "F-1", new Product("Test", "Test", 1000), LocalDate.of(2026, 4, 10), "SENT");
-    order.registerPayment(LocalDate.of(2026, 4, 5), 500, "first");
-    order.registerPayment(LocalDate.of(2026, 4, 20), 750, "last");
+    order.registerPaymentMinor(LocalDate.of(2026, 4, 5), 50000L, "first");
+    order.registerPaymentMinor(LocalDate.of(2026, 4, 20), 75000L, "last");
     when(orderRepository.findAll()).thenReturn(List.of(order));
     assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 3, 31)).invoiceCount()).isZero();
-    assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 4)).totalOutstanding()).isEqualTo(1250);
+    assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 4)).totalOutstanding()).isEqualByComparingTo("1250");
     var report = receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 5));
-    assertThat(report.totalOutstanding()).isEqualTo(750);
+    assertThat(report.totalOutstanding()).isEqualByComparingTo("750");
     assertThat(report.invoices()).singleElement().satisfies(row -> {
-      assertThat(row.paidAmount()).isEqualTo(500);
+      assertThat(row.paidAmount()).isEqualByComparingTo("500");
       assertThat(row.status()).isEqualTo("PARTIALLY_PAID");
       assertThat(row.reminderRecommended()).isFalse();
     });
@@ -52,7 +53,7 @@ class ReceivablesReportServiceTest {
   @Test
   void creditRemovesOriginalOnlyFromCreditDateWithoutReopeningOnRefund() {
     Order original = invoice(1L, "F-1", new Product("Test", "Test", 1000), LocalDate.of(2026, 4, 10), "SENT");
-    original.registerPayment(LocalDate.of(2026, 4, 5), 500, "first");
+    original.registerPaymentMinor(LocalDate.of(2026, 4, 5), 50000L, "first");
     original.setStatus("CREDITED");
     Order credit = Order.draftFromInvoiceSnapshot(original, Instant.now());
     credit.setCreditInvoice(true);
@@ -60,9 +61,9 @@ class ReceivablesReportServiceTest {
     credit.setCreditedInvoiceId(1L);
     credit.setAmounts(-1000, -250, -1250);
     org.springframework.test.util.ReflectionTestUtils.setField(credit, "invoiceDate", LocalDate.of(2026, 4, 15));
-    original.registerRefund(LocalDate.of(2026, 4, 20), 500, "refund");
+    original.registerRefundMinor(LocalDate.of(2026, 4, 20), 50000L, "refund");
     when(orderRepository.findAll()).thenReturn(List.of(original, credit));
-    assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 14)).totalOutstanding()).isEqualTo(750);
+    assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 14)).totalOutstanding()).isEqualByComparingTo("750");
     assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 15)).totalOutstanding()).isZero();
     assertThat(receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 20)).totalOutstanding()).isZero();
   }
@@ -76,15 +77,15 @@ class ReceivablesReportServiceTest {
   }
 
   @Test
-  void stopsWhenReceivableContainsOreLegacyReportCannotRepresent() {
+  void receivableWithOreIsReportedExactly() {
     Order order = invoice(1L, "F-ORE", new Product("Test", "Test", 1000), LocalDate.of(2026, 4, 10), "SENT");
-    org.springframework.test.util.ReflectionTestUtils.setField(order, "totalAmountMinor", 12550L);
+    order.setAmountsMinor(10_040L, 2_510L, 12_550L);
+    order.registerPaymentMinor(order.getInvoiceDate(), 2_525L, "Bank");
     when(orderRepository.findAll()).thenReturn(List.of(order));
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 10)))
-        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    ReceivablesAgingReport report = receivablesReportService.createAgingReport(LocalDate.of(2026, 4, 10));
+    assertThat(report.totalOutstanding()).isEqualByComparingTo("100.25");
+    assertThat(report.invoices().getFirst().paidAmount()).isEqualByComparingTo("25.25");
   }
 
   @Test
@@ -93,9 +94,9 @@ class ReceivablesReportServiceTest {
     Order notDue = invoice(1L, "F-2026-0001", product, LocalDate.of(2026, 8, 20), "SENT");
     Order overdue = invoice(2L, "F-2026-0002", product, LocalDate.of(2026, 6, 10), "SENT");
     Order partial = invoice(3L, "F-2026-0003", product, LocalDate.of(2026, 5, 15), "PARTIALLY_PAID");
-    partial.registerPayment(partial.getInvoiceDate(), 500, "Bank");
+    partial.registerPaymentMinor(partial.getInvoiceDate(), 50000L, "Bank");
     Order paid = invoice(4L, "F-2026-0004", product, LocalDate.of(2026, 6, 1), "SENT");
-    paid.registerPayment(paid.getInvoiceDate(), paid.getTotalAmount(), "Bank");
+    paid.registerPaymentMinor(paid.getInvoiceDate(), paid.totalAmountMinorValue(), "Bank");
     Order draft = invoice(5L, "F-2026-0005", product, LocalDate.of(2026, 8, 1), "DRAFT");
 
     when(orderRepository.findAll()).thenReturn(List.of(notDue, overdue, partial, paid, draft));
@@ -103,19 +104,19 @@ class ReceivablesReportServiceTest {
     ReceivablesAgingReport report = receivablesReportService.createAgingReport(LocalDate.of(2026, 7, 27));
 
     assertThat(report.invoiceCount()).isEqualTo(3);
-    assertThat(report.totalOutstanding()).isEqualTo(3250);
-    assertThat(report.notDueOutstanding()).isEqualTo(1250);
-    assertThat(report.overdueOutstanding()).isEqualTo(2000);
+    assertThat(report.totalOutstanding()).isEqualByComparingTo("3250");
+    assertThat(report.notDueOutstanding()).isEqualByComparingTo("1250");
+    assertThat(report.overdueOutstanding()).isEqualByComparingTo("2000");
     assertThat(report.buckets()).extracting(ReceivablesAgingBucket::key)
         .containsExactly("no-due-date", "not-due", "overdue-1-30", "overdue-31-60", "overdue-61-90", "overdue-90-plus");
     assertThat(report.buckets()).filteredOn(bucket -> "overdue-31-60".equals(bucket.key()))
         .singleElement()
         .extracting(ReceivablesAgingBucket::totalRemaining)
-        .isEqualTo(1250);
+        .satisfies(amount -> assertThat(amount).isEqualByComparingTo("1250"));
     assertThat(report.buckets()).filteredOn(bucket -> "overdue-61-90".equals(bucket.key()))
         .singleElement()
         .extracting(ReceivablesAgingBucket::totalRemaining)
-        .isEqualTo(750);
+        .satisfies(amount -> assertThat(amount).isEqualByComparingTo("750"));
     assertThat(report.invoices()).extracting(ReceivablesAgingInvoice::invoiceNumber)
         .containsExactly("F-2026-0003", "F-2026-0002", "F-2026-0001");
   }

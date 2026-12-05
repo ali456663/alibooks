@@ -6,11 +6,11 @@ import java.util.List;
 public record ReceivablesAgingReport(
     LocalDate asOf,
     int invoiceCount,
-    int totalOutstanding,
-    int notDueOutstanding,
-    int overdueOutstanding,
-    int dueSoonOutstanding,
-    int noDueDateOutstanding,
+    java.math.BigDecimal totalOutstanding,
+    java.math.BigDecimal notDueOutstanding,
+    java.math.BigDecimal overdueOutstanding,
+    java.math.BigDecimal dueSoonOutstanding,
+    java.math.BigDecimal noDueDateOutstanding,
     List<ReceivablesAgingBucket> buckets,
     List<ReceivablesAgingInvoice> invoices
 ) {

@@ -332,7 +332,7 @@ class MoneyMigrationVerifierTest {
             && sql.contains("function_namespace.nspname = current_schema()")
             && sql.contains("('expenses','a_expenses_money_integrity_guard','guard_decimal_money_integrity',23,false,6,'"
                 + expenseArguments + "')")
-            && sql.contains("('customer_orders','a_customer_orders_money_integrity_guard','guard_customer_order_money_integrity',23,false,14,'"
+            && sql.contains("('customer_orders','a_customer_orders_money_integrity_guard','guard_decimal_money_integrity',23,false,14,'"
                 + orderArguments + "')")
             && sql.contains("('invoice_originals','invoice_originals_immutable','protect_invoice_original',27,false,0,'')")
             && sql.contains("('audit_events','audit_events_immutable','protect_audit_event',27,false,0,'')")

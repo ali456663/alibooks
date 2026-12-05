@@ -1578,7 +1578,7 @@ class CloudShopApplicationIT {
 
     Order issued = invoices.markInvoiceAsSent(authorization, id);
 
-    assertThat(issued.getTotalAmount()).isEqualTo(4_000);
+    assertThat(issued.getTotalAmount()).isEqualByComparingTo("4000");
     assertThat(issued.getStatus()).isEqualTo("SENT");
     assertThat(journal.findByInvoice(issued)).hasSize(3);
   }
@@ -1788,7 +1788,7 @@ class CloudShopApplicationIT {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     Order partial = invoices.markInvoiceAsPaid(authorization, id,
         new MarkInvoicePaidRequest(LocalDate.now(), 50, "partial"));
-    assertThat(partial.getRemainingAmount()).isEqualTo(75);
+    assertThat(partial.getRemainingAmount()).isEqualByComparingTo("75");
     assertThat(partial.getStatus()).isEqualTo("PARTIALLY_PAID");
     Order paid = invoices.markInvoiceAsPaid(authorization, id,
         new MarkInvoicePaidRequest(LocalDate.now(), 75, "final"));
@@ -2091,11 +2091,11 @@ class CloudShopApplicationIT {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "first"));
     invoices.markInvoiceAsPaid(authorization, id,
-        new MarkInvoicePaidRequest(LocalDate.now(), null, "remaining"));
+        new MarkInvoicePaidRequest(LocalDate.now(), (Integer) null, "remaining"));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(125);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("125");
     assertThat(saved.getStatus()).isEqualTo("PAID");
-    assertThat(saved.getPayments()).extracting(payment -> payment.getAmount()).containsExactlyInAnyOrder(50, 75);
+    assertThat(saved.getPayments()).extracting(payment -> payment.getAmount().intValueExact()).containsExactlyInAnyOrder(50, 75);
     assertThat(journal.count()).isEqualTo(7);
     assertBalanced();
   }
@@ -2106,9 +2106,9 @@ class CloudShopApplicationIT {
     Long id = refundableInvoice();
     invoices.markInvoiceRefunded(authorization, id, new MarkInvoiceRefundRequest(LocalDate.now(), 50, "first"));
     invoices.markInvoiceRefunded(authorization, id,
-        new MarkInvoiceRefundRequest(LocalDate.now(), null, "remaining"));
+        new MarkInvoiceRefundRequest(LocalDate.now(), (Integer) null, "remaining"));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getRefundedAmount()).isEqualTo(125);
+    assertThat(saved.getRefundedAmount()).isEqualByComparingTo("125");
     assertThat(saved.getRefundableAmount()).isZero();
     assertThat(journal.count()).isEqualTo(12);
     assertBalanced();
@@ -2142,7 +2142,7 @@ class CloudShopApplicationIT {
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "first")),
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 75, "second")));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(125);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("125");
     assertThat(saved.getPayments()).hasSize(2);
     assertThat(saved.getStatus()).isEqualTo("PAID");
     assertThat(journal.count()).isEqualTo(7);
@@ -2158,7 +2158,7 @@ class CloudShopApplicationIT {
         () -> assertThatThrownBy(() -> invoices.markInvoiceAsPaid(authorization, id, payment))
             .isInstanceOfSatisfying(ResponseStatusException.class,
                 error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT)));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(orders.findById(id).orElseThrow().getPayments()).hasSize(1);
     assertThat(journal.count()).isEqualTo(5);
     assertBalanced();
@@ -2172,7 +2172,7 @@ class CloudShopApplicationIT {
         () -> assertThatThrownBy(() -> invoices.markInvoiceAsPaid(authorization, id,
             new MarkInvoicePaidRequest(LocalDate.now(), 75, "second")))
             .hasMessageContaining("greater than remaining amount"));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(75);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("75");
     assertThat(journal.count()).isEqualTo(5);
     assertBalanced();
   }
@@ -2186,7 +2186,7 @@ class CloudShopApplicationIT {
         () -> assertThatThrownBy(() -> invoices.markInvoiceRefunded(authorization, id,
             new MarkInvoiceRefundRequest(LocalDate.now(), 75, "second")))
             .hasMessageContaining("greater than refundable amount"));
-    assertThat(orders.findById(id).orElseThrow().getRefundedAmount()).isEqualTo(75);
+    assertThat(orders.findById(id).orElseThrow().getRefundedAmount()).isEqualByComparingTo("75");
     assertThat(journal.count()).isEqualTo(entries + 2);
     assertBalanced();
   }
@@ -2339,6 +2339,39 @@ class CloudShopApplicationIT {
     assertBalanced();
   }
 
+  @Test
+  void invoiceWithOreIsIssuedPaidCreditedAndRefundedExactlyInTheDatabase() {
+    product.setPrice(new BigDecimal("49.30"));
+    products.save(product);
+    Order draft = invoices.createInvoice(authorization, new CreateOrderRequest("Ore customer", null, product.getId(), 3));
+    // 3 x 49.30 = 147.90 net; 25 % VAT = 36.975 -> 36.98 (rounded once per invoice, half up).
+    assertThat(draft.getNetAmount()).isEqualByComparingTo("147.90");
+    assertThat(draft.getVatAmount()).isEqualByComparingTo("36.98");
+    assertThat(draft.getTotalAmount()).isEqualByComparingTo("184.88");
+    Long id = invoices.markInvoiceAsSent(authorization, draft.getId()).getId();
+
+    invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), new BigDecimal("84.87"), "first ore payment"));
+    Order partial = invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), (BigDecimal) null, "rest"));
+    assertThat(partial.getStatus()).isEqualTo("PAID");
+    assertThat(partial.getPayments()).extracting(payment -> payment.getAmount().toPlainString())
+        .containsExactlyInAnyOrder("84.87", "100.01");
+    assertThat(jdbc.queryForObject("SELECT paid_amount FROM customer_orders WHERE id = ?", BigDecimal.class, id))
+        .isEqualByComparingTo("184.88");
+    assertThat(jdbc.queryForObject("SELECT paid_amount_minor FROM customer_orders WHERE id = ?", Long.class, id))
+        .isEqualTo(18_488L);
+    assertThatThrownBy(() -> invoices.markInvoiceAsPaid(authorization, id,
+        new MarkInvoicePaidRequest(LocalDate.now(), new BigDecimal("0.001"), "three decimals")))
+        .isInstanceOf(ResponseStatusException.class);
+
+    Order credit = invoices.createCreditInvoice(authorization, id);
+    assertThat(credit.getTotalAmount()).isEqualByComparingTo("-184.88");
+    invoices.markInvoiceRefunded(authorization, id, new MarkInvoiceRefundRequest(LocalDate.now(), new BigDecimal("0.88"), "ore refund"));
+    Order refunded = orders.findById(id).orElseThrow();
+    assertThat(refunded.getRefundedAmount()).isEqualByComparingTo("0.88");
+    assertThat(refunded.getRefundableAmount()).isEqualByComparingTo("184.00");
+    assertBalanced();
+  }
+
   private Long refundableInvoice() {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 125, "paid"));
@@ -2352,9 +2385,9 @@ class CloudShopApplicationIT {
     product.setPrice(Integer.MAX_VALUE);
     products.save(product);
     Order credit = invoices.createCreditInvoice(authorization, id);
-    assertThat(credit.getNetAmount()).isEqualTo(-100);
-    assertThat(credit.getVatAmount()).isEqualTo(-25);
-    assertThat(credit.getTotalAmount()).isEqualTo(-125);
+    assertThat(credit.getNetAmount()).isEqualByComparingTo("-100");
+    assertThat(credit.getVatAmount()).isEqualByComparingTo("-25");
+    assertThat(credit.getTotalAmount()).isEqualByComparingTo("-125");
     assertBalanced();
   }
 
@@ -2451,7 +2484,7 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"/receivables/aging", "/receivables/aging/export", "/supplier-invoices/export"})
+  @ValueSource(strings = {"/supplier-invoices/export"})
   void oversizedOutstandingBalancesCannotReturnSuccessfulReportOrExport(String path) throws Exception {
     for (int i = 0; i < 2; i++) {
       if (path.startsWith("/receivables")) {
@@ -2470,6 +2503,21 @@ class CloudShopApplicationIT {
     assertThat(new ObjectMapper().readTree(response.getBody()).path("code").asText()).isEqualTo("REPORT_AMOUNT_LIMIT");
     assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION)).isNull();
     assertThat(auditCount()).isEqualTo(before);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/receivables/aging", "/receivables/aging/export"})
+  void receivablesBeyondTheOldWholeKronaRangeAreReportedExactly(String path) throws Exception {
+    for (int i = 0; i < 2; i++) {
+      product.setPrice(1_200_000_000);
+      products.save(product);
+      invoices.markInvoiceAsSent(authorization, draftWithBuyerAddress().getId());
+    }
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange(path, org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).contains("3000000000");
   }
 
   @Test
@@ -2738,8 +2786,8 @@ class CloudShopApplicationIT {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     sendStripe(stripeEvent(id, "evt_partial", "cs_partial", 5000));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(50);
-    assertThat(saved.getRemainingAmount()).isEqualTo(75);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("50");
+    assertThat(saved.getRemainingAmount()).isEqualByComparingTo("75");
     assertThat(jdbc.queryForObject("SELECT sum(debit) FROM journal_entries WHERE account_number = '1580'", Long.class)).isEqualTo(50);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_entries WHERE account_number = '1930'", Long.class)).isZero();
     assertThat(stripeEvents.existsById("checkout:cs_partial")).isTrue();
@@ -2758,13 +2806,24 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(longs = {0, -100, 5001, 214748364800L, Long.MAX_VALUE})
+  @ValueSource(longs = {0, -100, 214748364800L, Long.MAX_VALUE})
   void stripeRejectsUnsupportedAmountsWithoutWrites(long amount) {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     assertThatThrownBy(() -> sendStripe(stripeEvent(id, "evt_bad_amount", "cs_bad_amount", amount)))
         .isInstanceOfSatisfying(ResponseStatusException.class,
             error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
     assertUnpaidStripeInvoice(id);
+  }
+
+  @Test
+  void stripeOreAmountIsBookedExactly() {
+    Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
+    sendStripe(stripeEvent(id, "evt_ore_amount", "cs_ore_amount", 5001));
+    Order paid = orders.findById(id).orElseThrow();
+    assertThat(paid.paidAmountMinorValue()).isEqualTo(5_001L);
+    assertThat(paid.getPaidAmount()).isEqualByComparingTo("50.01");
+    assertThat(paid.getStatus()).isEqualTo("PARTIALLY_PAID");
+    assertBalanced();
   }
 
   @ParameterizedTest
@@ -2788,7 +2847,7 @@ class CloudShopApplicationIT {
     ObjectNode success = stripeEvent(id, "evt_success", "cs_delayed", 12500);
     success.put("type", "checkout.session.async_payment_succeeded");
     sendStripe(success);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(125);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("125");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2801,7 +2860,7 @@ class CloudShopApplicationIT {
     event.put("id", "evt_second");
     event.put("type", "checkout.session.async_payment_succeeded");
     sendStripe(event);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(orders.findById(id).orElseThrow().getPayments()).hasSize(1);
     assertThat(journal.count()).isEqualTo(5);
   }
@@ -2812,7 +2871,7 @@ class CloudShopApplicationIT {
     afterUncommittedWrite(
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "bank")),
         () -> sendStripe(stripeEvent(id, "evt_concurrent", "cs_concurrent", 7500)));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(125);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("125");
     assertThat(orders.findById(id).orElseThrow().getPayments()).hasSize(2);
     assertThat(journal.count()).isEqualTo(7);
     assertBalanced();
@@ -2824,7 +2883,7 @@ class CloudShopApplicationIT {
     afterUncommittedWrite(
         () -> sendStripe(stripeEvent(id, "evt_concurrent_first", "cs_same", 5000)),
         () -> sendStripe(stripeEvent(id, "evt_concurrent_second", "cs_same", 5000)));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2835,7 +2894,7 @@ class CloudShopApplicationIT {
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "bank")),
         () -> assertThatThrownBy(() -> sendStripe(stripeEvent(id, "evt_stale", "cs_stale", 12500)))
             .hasMessageContaining("Reconcile manually"));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(stripeEvents.count()).isZero();
     assertThat(journal.count()).isEqualTo(5);
   }
@@ -2850,7 +2909,7 @@ class CloudShopApplicationIT {
     assertUnpaidStripeInvoice(id);
     jdbc.execute("DROP TRIGGER reject_test_credit ON journal_entries");
     sendStripe(event);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2879,7 +2938,7 @@ class CloudShopApplicationIT {
     invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "bank"));
     orders.updateStripeCheckoutSessionId(id, "cs_new");
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(50);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("50");
     assertThat(saved.getStatus()).isEqualTo("PARTIALLY_PAID");
     assertThat(saved.getPayments()).hasSize(1);
   }
@@ -2928,7 +2987,7 @@ class CloudShopApplicationIT {
   void bankPaymentAndHistoryCommitTogether() {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     invoices.registerBankPayment(authorization, id, bankPayment("bank-test", 50));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(bankRows.findAll()).singleElement().satisfies(row -> {
       assertThat(row.getAmount()).isEqualByComparingTo("50");
       assertThat(row.getStatus()).isEqualTo("booked");
@@ -2998,7 +3057,7 @@ class CloudShopApplicationIT {
   void bankBookingMustMatchFullAmountAndDate(boolean wrongDate) {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     var row = bankRow("mismatch", wrongDate ? 50 : 51);
-    var request = new MarkInvoicePaidRequest(wrongDate ? LocalDate.now().plusDays(1) : LocalDate.now(), 50, "ref", row);
+    var request = new MarkInvoicePaidRequest(wrongDate ? LocalDate.now().plusDays(1) : LocalDate.now(), java.math.BigDecimal.valueOf(50), "ref", row);
     assertThatThrownBy(() -> invoices.registerBankPayment(authorization, id, request)).isInstanceOf(ResponseStatusException.class);
     assertThat(bankRows.count()).isZero();
     assertThat(journal.count()).isEqualTo(3);
@@ -3101,7 +3160,7 @@ class CloudShopApplicationIT {
   }
 
   private MarkInvoicePaidRequest bankPayment(String key, int amount) {
-    return new MarkInvoicePaidRequest(LocalDate.now(), amount, "ref", bankRow(key, amount));
+    return new MarkInvoicePaidRequest(LocalDate.now(), java.math.BigDecimal.valueOf(amount), "ref", bankRow(key, amount));
   }
 
   @Test
@@ -3112,7 +3171,7 @@ class CloudShopApplicationIT {
     assertThat(http.postForEntity("/bank-import/invoices/" + id + "/paid", jsonRequest(body), String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
     assertThat(http.postForEntity("/bank-import/invoices/" + id + "/paid", jsonRequest(body), String.class).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(bankRows.count()).isEqualTo(1);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
   }
 
   @Test
@@ -3443,7 +3502,7 @@ class CloudShopApplicationIT {
     org.mockito.Mockito.doAnswer(call -> {
       Order invoice = call.getArgument(0);
       assertThat(invoice.getStatus()).isEqualTo("SENT");
-      assertThat(invoice.getRemainingAmount()).isEqualTo(125);
+      assertThat(invoice.getRemainingAmount()).isEqualByComparingTo("125");
       assertThat(invoice.getDocumentSnapshot()).isNotNull();
       assertThat(journal.count()).isEqualTo(3);
       return null;
@@ -3527,13 +3586,13 @@ class CloudShopApplicationIT {
     Order reloaded = orders.findById(created.getId()).orElseThrow();
     assertThat(reloaded.getDocumentSnapshot()).isEqualTo(snapshot);
     assertThat(reloaded.getProduct().getName()).isEqualTo("Changed service");
-    assertThat(reloaded.getNetAmount()).isEqualTo(100);
+    assertThat(reloaded.getNetAmount()).isEqualByComparingTo("100");
     invoices.markInvoiceAsSent(authorization, created.getId());
     var credit = invoices.createCreditInvoice(authorization, created.getId());
     var creditSnapshot = orders.findById(credit.getId()).orElseThrow().getDocumentSnapshot();
     assertThat(creditSnapshot).isNotEqualTo(snapshot);
     assertThat(creditSnapshot.creditedInvoiceNumber()).isEqualTo(created.getInvoiceNumber());
-    assertThat(credit.getTotalAmount()).isEqualTo(-125);
+    assertThat(credit.getTotalAmount()).isEqualByComparingTo("-125");
   }
 
   @Test

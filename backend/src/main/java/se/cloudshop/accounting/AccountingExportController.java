@@ -206,9 +206,9 @@ public class AccountingExportController {
     csv.append("Kritiska bankavstamningspunkter,").append(report.bankReconciliationCriticalIssues()).append("\n");
     csv.append("Bankavstamningsvarningar,").append(report.bankReconciliationWarningIssues()).append("\n");
     csv.append("Oppna kundfakturor,").append(report.receivablesInvoiceCount()).append("\n");
-    csv.append("Kundfordringar totalt,").append(report.receivablesTotalOutstanding()).append("\n");
-    csv.append("Forfallna kundfordringar,").append(report.receivablesOverdueOutstanding()).append("\n");
-    csv.append("Kundfordringar som forfaller snart,").append(report.receivablesDueSoonOutstanding()).append("\n");
+    csv.append("Kundfordringar totalt,").append(se.cloudshop.money.ReportMoney.text(report.receivablesTotalOutstanding())).append("\n");
+    csv.append("Forfallna kundfordringar,").append(se.cloudshop.money.ReportMoney.text(report.receivablesOverdueOutstanding())).append("\n");
+    csv.append("Kundfordringar som forfaller snart,").append(se.cloudshop.money.ReportMoney.text(report.receivablesDueSoonOutstanding())).append("\n");
     csv.append("Oppna leverantorsfakturor,").append(report.payablesInvoiceCount()).append("\n");
     csv.append("Leverantorsskulder totalt,").append(se.cloudshop.money.ReportMoney.text(report.payablesTotalOutstanding())).append("\n");
     csv.append("Forfallna leverantorsskulder,").append(se.cloudshop.money.ReportMoney.text(report.payablesOverdueOutstanding())).append("\n");

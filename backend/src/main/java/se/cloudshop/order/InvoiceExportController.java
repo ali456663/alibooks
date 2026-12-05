@@ -1,5 +1,6 @@
 package se.cloudshop.order;
 
+import se.cloudshop.money.RequestMoney;
 import java.nio.charset.StandardCharsets;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -9,7 +10,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import se.cloudshop.audit.AuditService;
 import se.cloudshop.auth.AuthHeader;
-import se.cloudshop.accounting.ReportAmounts;
 import se.cloudshop.export.CsvEscaper;
 
 @RestController
@@ -44,12 +44,12 @@ public class InvoiceExportController {
       csv.append(escape(invoice.getCustomerName())).append(",");
       csv.append(escape(invoice.getStatus())).append(",");
       csv.append(invoice.getQuantity()).append(",");
-      long netAmountMinor = minorOrWholeKrona(invoice.getNetAmountMinor(), invoice.getNetAmount());
-      long vatAmountMinor = minorOrWholeKrona(invoice.getVatAmountMinor(), invoice.getVatAmount());
-      long invoiceTotalAmountMinor = minorOrWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount());
-      csv.append(reportWholeKrona(netAmountMinor)).append(",");
-      csv.append(reportWholeKrona(vatAmountMinor)).append(",");
-      csv.append(reportWholeKrona(invoiceTotalAmountMinor)).append(",");
+      long netAmountMinor = invoice.netAmountMinorValue();
+      long vatAmountMinor = invoice.vatAmountMinorValue();
+      long invoiceTotalAmountMinor = invoice.totalAmountMinorValue();
+      csv.append(RequestMoney.csv(netAmountMinor)).append(",");
+      csv.append(RequestMoney.csv(vatAmountMinor)).append(",");
+      csv.append(RequestMoney.csv(invoiceTotalAmountMinor)).append(",");
       csv.append(netAmountMinor).append(",");
       csv.append(vatAmountMinor).append(",");
       csv.append(invoiceTotalAmountMinor).append(",");
@@ -61,16 +61,17 @@ public class InvoiceExportController {
       totalAmountMinor = Math.addExact(totalAmountMinor, invoiceTotalAmountMinor);
     }
 
-    int totalAmount = reportWholeKrona(totalAmountMinor);
-
+    // The audit amount column holds whole kronor within the int range: larger totals stop with REPORT_AMOUNT_LIMIT.
+    int auditTotal = se.cloudshop.accounting.ReportAmounts.reportAmount(
+        se.cloudshop.money.OreMath.declaredKronor(totalAmountMinor));
     auditService.record(
         "export",
         "invoices",
         "invoices",
         "invoices_exported",
         "invoices",
-        "Invoices exported. Rows: " + exportedCount + ".",
-        ReportAmounts.reportAmount(totalAmount),
+        "Invoices exported. Rows: " + exportedCount + "." + RequestMoney.exactNote(totalAmountMinor),
+        auditTotal,
         authorizationHeader
     );
 
@@ -82,18 +83,5 @@ public class InvoiceExportController {
 
   private String escape(String value) {
     return CsvEscaper.escape(value);
-  }
-
-  private long minorOrWholeKrona(Long minor, int wholeKrona) {
-    return minor == null ? Math.multiplyExact((long) wholeKrona, 100L) : minor;
-  }
-
-  private int reportWholeKrona(long amountMinor) {
-    if (amountMinor % 100L != 0L) {
-      throw new org.springframework.web.server.ResponseStatusException(
-          org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
-          "Fakturaexporten innehaller oren som den nuvarande rapportrevisionen inte kan representera.");
-    }
-    return ReportAmounts.reportAmount(amountMinor / 100L);
   }
 }

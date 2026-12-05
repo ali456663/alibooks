@@ -18,10 +18,10 @@ export function bankRowPayload(row) {
 
 export function bankPaymentPayload(row, remainingAmount) {
   const bankRow = bankRowPayload(row);
-  if (!Number.isSafeInteger(bankRow.amount)) {
-    throw new Error("Kundbetalningar i oren kan inte registreras an. Registrera betalningen manuellt efter kontroll; beloppet avrundas inte.");
-  }
-  if (bankRow.amount <= 0 || !Number.isSafeInteger(remainingAmount) || bankRow.amount > remainingAmount) {
+  // Customer payments hold ore: the bank amount and the invoice balance are compared in ore.
+  const paidMinor = bankRowMinor(bankRow.amount);
+  const remainingMinor = bankRowMinor(remainingAmount);
+  if (paidMinor === null || paidMinor <= 0 || remainingMinor === null || paidMinor > remainingMinor) {
     throw new Error("Bankbeloppet maste vara positivt och rymmas i fakturans restsaldo. Overskott kraver separat avstamning.");
   }
   return { bankRow, paymentDate: bankRow.date, paidAmount: bankRow.amount,

@@ -151,21 +151,21 @@ class AccountingServiceTest {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     Order invoice = testInvoice(net);
     invoice.setStatus("SENT");
-    int first = invoice.getTotalAmount() / 3;
-    int last = invoice.getTotalAmount() - first;
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), first);
-    invoice.registerPayment(invoice.getInvoiceDate(), first, "first");
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), last);
-    invoice.registerPayment(invoice.getInvoiceDate(), last, "last");
+    int first = invoice.getTotalAmount().intValueExact() / 3;
+    int last = invoice.getTotalAmount().intValueExact() - first;
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 100L * first);
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 100L * first, "first");
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 100L * last);
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 100L * last, "last");
     invoice.setStatus("CREDITED");
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), first);
-    invoice.registerRefund(invoice.getInvoiceDate(), first, "first refund");
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), last);
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 100L * first);
+    invoice.registerRefundMinor(invoice.getInvoiceDate(), 100L * first, "first refund");
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 100L * last);
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getCreditMinorValue).sum())
-        .isEqualTo(invoice.getVatAmount() * 100L);
+        .isEqualTo(invoice.vatAmountMinorValue());
     assertThat(entries.stream().filter(e -> "2611".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebitMinorValue).sum())
-        .isEqualTo(invoice.getVatAmount() * 100L);
+        .isEqualTo(invoice.vatAmountMinorValue());
     assertThat(entries).allSatisfy(e -> {
       assertThat(e.getDebit()).isNotNegative();
       assertThat(e.getCredit()).isNotNegative();
@@ -183,7 +183,7 @@ class AccountingServiceTest {
     SupplierInvoice invoice = new SupplierInvoice(supplier, LocalDate.now(), LocalDate.now().plusDays(30), "Test", "", total, vat, "5420");
     int first = total / 3;
     accountingService.createSupplierInvoicePaymentEntries(invoice, LocalDate.now(), first, "first");
-    invoice.registerPayment(LocalDate.now(), first, "first");
+    invoice.registerPaymentMinor(LocalDate.now(), 100L * first, "first");
     accountingService.createSupplierInvoicePaymentEntries(invoice, LocalDate.now(), total - first, "last");
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries.stream().filter(e -> "2641".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebitMinorValue).sum())
@@ -248,11 +248,11 @@ class AccountingServiceTest {
     when(receivablesReportService.createAgingReport(any())).thenReturn(new ReceivablesAgingReport(
         null,
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
         List.of(),
         List.of()
     ));
@@ -438,8 +438,8 @@ class AccountingServiceTest {
 
     accountingService.createInvoiceEntries(invoice);
 
-    assertThat(invoice.getVatAmount()).isEqualTo(vatAmount);
-    assertThat(invoice.getTotalAmount()).isEqualTo(totalAmount);
+    assertThat(invoice.getVatAmount()).isEqualByComparingTo(java.math.BigDecimal.valueOf(vatAmount));
+    assertThat(invoice.getTotalAmount()).isEqualByComparingTo(java.math.BigDecimal.valueOf(totalAmount));
     assertThat(savedJournalEntries()).extracting(JournalEntry::getAccountNumber)
         .contains("1510", salesAccount, vatAccount);
   }
@@ -608,7 +608,7 @@ class AccountingServiceTest {
     Order invoice = testInvoice(1000);
     invoice.setStatus("SENT");
 
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 625);
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 62500L);
 
     List<JournalEntry> entries = savedJournalEntries();
 
@@ -641,7 +641,7 @@ class AccountingServiceTest {
     Order invoice = testInvoice(1000);
     invoice.setStatus("SENT");
 
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 333);
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 33300L);
 
     // 250 * 333 / 1250 = 66.60 VAT and 266.40 sales.
     List<JournalEntry> entries = savedJournalEntries();
@@ -657,7 +657,7 @@ class AccountingServiceTest {
     Order invoice = testInvoice(1000);
     invoice.setStatus("SENT");
 
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 1);
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 100L);
 
     // 1 SEK of a 25 % invoice holds 0.20 VAT, which whole kronor used to drop.
     List<JournalEntry> entries = savedJournalEntries();
@@ -673,14 +673,14 @@ class AccountingServiceTest {
     when(voucherNumberService.nextVoucherNumber("B")).thenReturn("B-2");
     Order invoice = testInvoice(800);
     invoice.setStatus("SENT");
-    invoice.registerPayment(invoice.getInvoiceDate(), 666, "Bank first payments");
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 66600L, "Bank first payments");
 
-    accountingService.createPaymentEntries(invoice, invoice.getInvoiceDate(), 333);
+    accountingService.createPaymentEntriesMinor(invoice, invoice.getInvoiceDate(), 33300L);
 
     List<JournalEntry> entries = savedJournalEntries();
 
-    assertThat(invoice.getTotalAmount()).isEqualTo(1000);
-    assertThat(invoice.getVatAmount()).isEqualTo(200);
+    assertThat(invoice.getTotalAmount()).isEqualByComparingTo("1000");
+    assertThat(invoice.getVatAmount()).isEqualByComparingTo("200");
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
@@ -704,10 +704,10 @@ class AccountingServiceTest {
   void invoiceMethodBooksCustomerRefundAgainstReceivablesAndBank() {
     when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
-    invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 125000L, "Bank");
     invoice.setStatus("CREDITED");
 
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1250);
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 125000L);
 
     List<JournalEntry> entries = savedJournalEntries();
 
@@ -733,10 +733,10 @@ class AccountingServiceTest {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
-    invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 125000L, "Bank");
     invoice.setStatus("CREDITED");
 
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1250);
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 125000L);
 
     List<JournalEntry> entries = savedJournalEntries();
 
@@ -767,10 +767,10 @@ class AccountingServiceTest {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
-    invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 125000L, "Bank");
     invoice.setStatus("CREDITED");
 
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 1);
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 100L);
 
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "2611", "1930");
@@ -784,10 +784,10 @@ class AccountingServiceTest {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
     when(voucherNumberService.nextVoucherNumber("AR")).thenReturn("AR-1");
     Order invoice = testInvoice(1000);
-    invoice.registerPayment(invoice.getInvoiceDate(), 1250, "Bank");
+    invoice.registerPaymentMinor(invoice.getInvoiceDate(), 125000L, "Bank");
     invoice.setStatus("CREDITED");
 
-    accountingService.createRefundEntries(invoice, invoice.getInvoiceDate(), 333);
+    accountingService.createRefundEntriesMinor(invoice, invoice.getInvoiceDate(), 33300L);
 
     List<JournalEntry> entries = savedJournalEntries();
     assertThat(entries).extracting(JournalEntry::getAccountNumber).containsExactly("3041", "2611", "1930");
@@ -2646,11 +2646,10 @@ class AccountingServiceTest {
   void rejectsInvoicePaymentBeforeInvoiceDate() {
     Order invoice = testInvoice(1000);
 
-    assertThatThrownBy(() -> accountingService.createPaymentEntries(
+    assertThatThrownBy(() -> accountingService.createPaymentEntriesMinor(
         invoice,
         invoice.getInvoiceDate().minusDays(1),
-        1250
-    ))
+        125000L))
         .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
         .hasMessageContaining("Payment date cannot be before invoice date");
   }
@@ -2659,10 +2658,10 @@ class AccountingServiceTest {
   void rejectsMissingDatesInAccountingServiceBeforeBooking() {
     Order invoice = testInvoice(1000);
 
-    assertThatThrownBy(() -> accountingService.createPaymentEntries(invoice, null, 1250))
+    assertThatThrownBy(() -> accountingService.createPaymentEntriesMinor(invoice, null, 125000L))
         .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
         .hasMessageContaining("Payment date is required");
-    assertThatThrownBy(() -> accountingService.createRefundEntries(invoice, null, 1250))
+    assertThatThrownBy(() -> accountingService.createRefundEntriesMinor(invoice, null, 125000L))
         .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
         .hasMessageContaining("Refund date is required");
     assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntries(1250, "pi_missing_date", null))
@@ -3036,7 +3035,7 @@ class AccountingServiceTest {
         200,
         "5420"
     );
-    invoice.registerPayment(LocalDate.of(2026, 8, 1), 666, "BANK-1");
+    invoice.registerPaymentMinor(LocalDate.of(2026, 8, 1), 66600L, "BANK-1");
 
     accountingService.createSupplierInvoicePaymentEntries(invoice, LocalDate.of(2026, 8, 2), 333, "BANK-2");
 

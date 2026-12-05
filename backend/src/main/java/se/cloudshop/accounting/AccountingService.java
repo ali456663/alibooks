@@ -120,18 +120,19 @@ public class AccountingService {
   }
 
   public void createPaymentEntries(Order invoice) {
-    createPaymentEntries(invoice, null, invoice.getRemainingAmount());
+    createPaymentEntriesMinor(invoice, null, invoice.getOpenAmountMinor(), "1930");
   }
 
-  public JournalEntry createPaymentEntries(Order invoice, LocalDate paymentDate, int paidAmount) {
-    return createPaymentEntries(invoice, paymentDate, paidAmount, "1930");
+  /** Customer payment of an invoice in exact ore. */
+  public JournalEntry createPaymentEntriesMinor(Order invoice, LocalDate paymentDate, long paidMinor) {
+    return createPaymentEntriesMinor(invoice, paymentDate, paidMinor, "1930");
   }
 
-  public void createStripeInvoicePaymentEntries(Order invoice, LocalDate paymentDate, int paidAmount) {
-    createPaymentEntries(invoice, paymentDate, paidAmount, "1580");
+  public void createStripeInvoicePaymentEntriesMinor(Order invoice, LocalDate paymentDate, long paidMinor) {
+    createPaymentEntriesMinor(invoice, paymentDate, paidMinor, "1580");
   }
 
-  private JournalEntry createPaymentEntries(Order invoice, LocalDate paymentDate, int paidAmount, String receivedAccount) {
+  private JournalEntry createPaymentEntriesMinor(Order invoice, LocalDate paymentDate, long paidMinor, String receivedAccount) {
     if ("PAID".equals(invoice.getStatus())) {
       return null;
     }
@@ -143,15 +144,15 @@ public class AccountingService {
 
     requireUnlockedAccountingDate(voucherDate);
 
-    if (paidAmount <= 0) {
+    if (paidMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount must be greater than zero.");
     }
 
-    if (paidAmount > invoice.getRemainingAmount()) {
+    if (paidMinor > invoice.getOpenAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount cannot be greater than remaining amount.");
     }
 
-    long amountMinor = Math.multiplyExact((long) paidAmount, 100L);
+    long amountMinor = paidMinor;
 
     if (usesCashMethod()) {
       return createCashMethodPaymentEntries(invoice, voucherDate, amountMinor, receivedAccount);
@@ -166,7 +167,8 @@ public class AccountingService {
     return bankEntry;
   }
 
-  public void createRefundEntries(Order invoice, LocalDate refundDate, int refundAmount) {
+  /** Refund to a customer after a credit invoice, in exact ore. */
+  public void createRefundEntriesMinor(Order invoice, LocalDate refundDate, long refundMinor) {
     LocalDate voucherDate = requireExplicitAccountingDate(refundDate, "Refund date is required.");
     if (invoice.getInvoiceDate() != null && voucherDate.isBefore(invoice.getInvoiceDate())) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund date cannot be before invoice date.");
@@ -174,15 +176,13 @@ public class AccountingService {
 
     requireUnlockedAccountingDate(voucherDate);
 
-    if (refundAmount <= 0) {
+    if (refundMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund amount must be greater than zero.");
     }
 
-    if (refundAmount > invoice.getRefundableAmount()) {
+    if (refundMinor > invoice.getRefundableAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund amount cannot be greater than refundable amount.");
     }
-
-    long refundMinor = Math.multiplyExact((long) refundAmount, 100L);
     if (usesCashMethod()) {
       createCashMethodRefundEntries(invoice, voucherDate, refundMinor);
       return;
@@ -2043,8 +2043,8 @@ public class AccountingService {
     ));
     items.add(new AccountantPackageItem(
         "Kundreskontra",
-        receivablesReport.totalOutstanding() > 0 ? "warning" : "ok",
-        receivablesReport.invoiceCount() + " oppna kundfakturor, " + receivablesReport.totalOutstanding() + " SEK utestaende och " + receivablesReport.overdueOutstanding() + " SEK forfallet.",
+        receivablesReport.totalOutstanding().signum() > 0 ? "warning" : "ok",
+        receivablesReport.invoiceCount() + " oppna kundfakturor, " + se.cloudshop.money.ReportMoney.text(receivablesReport.totalOutstanding()) + " SEK utestaende och " + se.cloudshop.money.ReportMoney.text(receivablesReport.overdueOutstanding()) + " SEK forfallet.",
         "/receivables/aging/export"
     ));
     items.add(new AccountantPackageItem(

@@ -213,11 +213,11 @@ public class AccountingPeriodLockService {
     if (bankReconciliationReport.warningIssueCount() > 0) {
       warnings.add(bankReconciliationReport.warningIssueCount() + " bankavstamningsvarningar finns i perioden.");
     }
-    if (receivablesReport.totalOutstanding() > 0) {
-      warnings.add(receivablesReport.invoiceCount() + " oppna kundfakturor finns vid periodlasning, totalt " + receivablesReport.totalOutstanding() + " SEK.");
+    if (receivablesReport.totalOutstanding().signum() > 0) {
+      warnings.add(receivablesReport.invoiceCount() + " oppna kundfakturor finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(receivablesReport.totalOutstanding()) + " SEK.");
     }
-    if (receivablesReport.overdueOutstanding() > 0) {
-      warnings.add("Forfallna kundfordringar finns vid periodlasning, totalt " + receivablesReport.overdueOutstanding() + " SEK.");
+    if (receivablesReport.overdueOutstanding().signum() > 0) {
+      warnings.add("Forfallna kundfordringar finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(receivablesReport.overdueOutstanding()) + " SEK.");
     }
     if (payablesReport.totalOutstanding().signum() > 0) {
       warnings.add(payablesReport.invoiceCount() + " oppna leverantorsfakturor finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(payablesReport.totalOutstanding()) + " SEK.");

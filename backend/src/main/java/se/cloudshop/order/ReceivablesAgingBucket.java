@@ -6,7 +6,7 @@ public record ReceivablesAgingBucket(
     String key,
     String title,
     int invoiceCount,
-    int totalRemaining,
+    java.math.BigDecimal totalRemaining,
     LocalDate oldestDueDate
 ) {
 }
