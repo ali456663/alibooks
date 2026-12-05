@@ -41,6 +41,14 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
   // design; fractional values there are still blocked below. Cutover additionally needs
   // the seven-day zero-issue streak and a verified restore rehearsal in production.
   private static final boolean API_MINOR_UNIT_AUTHORITATIVE = true;
+  static final String CUTOVER_LATCH_KEY = "minor-authoritative-cutover-v1";
+  // Same markers as the zero-issue streak: a latch older than any of them is not valid.
+  static final List<String> CUTOVER_GUARD_MARKERS = List.of(
+      "journal-money-guard-v1", "journal-posted-immutable-v1", "journal-voucher-balance-v1",
+      "journal-voucher-seal-v1", "supplier-payment-exact-v1", "customer-payment-exact-v1",
+      "customer-order-exact-v1", "product-money-guard-v1", "journal-entry-numeric-v1",
+      "expense-numeric-v1", "supplier-numeric-v1", "bank-numeric-v1", "card-numeric-v1",
+      "invoice-numeric-v1", "owner-numeric-v1", "stripe-numeric-v1");
   private static final List<RequiredTrigger> REQUIRED_TRIGGERS = List.of(
       new RequiredTrigger("products", "products_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("products", "a_products_money_integrity_guard", "guard_product_money_integrity"),
@@ -615,17 +623,57 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
     return List.copyOf(arguments);
   }
 
+  // The seven-day streak is a one-time cutover gate. Once it has been met together with a
+  // verified restore, the cutover is latched so that a computer that is switched off for a
+  // weekend does not fall back to whole kronor. Every check must still be fresh and clean,
+  // and a newer migration marker invalidates the latch until the gate is met again.
   private void putCutoverStatus(Map<String, Object> target) {
     int streak = zeroIssueFullCheckStreak();
     boolean restoreVerified = verifiedBackupRestore();
-    boolean eligible = streak >= 7 && restoreVerified && API_MINOR_UNIT_AUTHORITATIVE;
+    boolean latched = cutoverLatched();
+    boolean currentCheckVerified = Boolean.TRUE.equals(target.get("verified"));
+    boolean eligible = (streak >= 7 || latched) && restoreVerified && API_MINOR_UNIT_AUTHORITATIVE;
+    if (eligible && !latched && currentCheckVerified) {
+      latched = recordCutoverLatch();
+    }
     target.put("zeroIssueFullCheckStreak", streak);
     target.put("requiredZeroIssueFullChecks", 7);
     target.put("verifiedBackupRestore", restoreVerified);
     target.put("apiMinorUnitAuthoritative", API_MINOR_UNIT_AUTHORITATIVE);
+    target.put("cutoverLatched", latched);
     target.put("cutoverEligible", eligible);
-    target.put("readyForAuthoritativeCutover", eligible);
-    target.put("cutoverBlockers", cutoverBlockers(streak, restoreVerified));
+    target.put("readyForAuthoritativeCutover", eligible && currentCheckVerified);
+    target.put("cutoverBlockers", cutoverBlockers(streak, latched, restoreVerified));
+  }
+
+  private boolean cutoverLatched() {
+    try {
+      Long count = jdbcTemplate.queryForObject(
+          "SELECT COUNT(*) FROM money_migration_ledger latch WHERE latch.migration_key = '"
+              + CUTOVER_LATCH_KEY + "' AND latch.target_unit = 'minor-authoritative' "
+              + "AND (SELECT COUNT(*) FROM money_migration_ledger marker WHERE marker.migration_key IN ("
+              + CUTOVER_GUARD_MARKERS.stream().map(key -> "'" + key + "'").collect(java.util.stream.Collectors.joining(", "))
+              + ") AND marker.applied_at <= latch.applied_at) = " + CUTOVER_GUARD_MARKERS.size(),
+          Long.class);
+      return count != null && count > 0;
+    } catch (RuntimeException exception) {
+      log.warn("Could not read money migration cutover latch; requiring the seven-day gate.", exception);
+      return false;
+    }
+  }
+
+  private boolean recordCutoverLatch() {
+    try {
+      jdbcTemplate.update("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) "
+          + "VALUES ('" + CUTOVER_LATCH_KEY + "', 'seven-day-streak', 'minor-authoritative') "
+          + "ON CONFLICT (migration_key) DO UPDATE SET source_unit = EXCLUDED.source_unit, "
+          + "target_unit = EXCLUDED.target_unit, applied_at = CURRENT_TIMESTAMP");
+      log.info("Money migration cutover latched after seven clean days and a verified restore.");
+      return true;
+    } catch (RuntimeException exception) {
+      log.warn("Could not record money migration cutover latch.", exception);
+      return false;
+    }
   }
 
   private int zeroIssueFullCheckStreak() {
@@ -635,38 +683,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "BOOL_AND(state = 'VERIFIED' AND issue_count = 0 AND finished_at IS NOT NULL) AS clean, "
               + "BOOL_OR(finished_at >= CURRENT_TIMESTAMP - (? * INTERVAL '1 hour')) AS fresh "
               + "FROM money_migration_runs WHERE migration_key = ? AND mode = 'full' "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-money-guard-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-posted-immutable-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-voucher-balance-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-voucher-seal-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'supplier-payment-exact-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'customer-payment-exact-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'customer-order-exact-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'product-money-guard-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-entry-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'expense-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'supplier-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'bank-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'card-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'invoice-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'owner-numeric-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'stripe-numeric-v1') "
+              + CUTOVER_GUARD_MARKERS.stream()
+                  .map(key -> "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+                      + "WHERE migration_key = '" + key + "') ")
+                  .collect(java.util.stream.Collectors.joining())
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {
@@ -724,9 +744,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
     }
   }
 
-  private List<String> cutoverBlockers(int streak, boolean restoreVerified) {
+  private List<String> cutoverBlockers(int streak, boolean latched, boolean restoreVerified) {
     List<String> blockers = new ArrayList<>();
-    if (streak < 7) {
+    if (streak < 7 && !latched) {
       blockers.add("seven consecutive UTC days with zero-issue full checks are required");
     }
     if (!restoreVerified) {

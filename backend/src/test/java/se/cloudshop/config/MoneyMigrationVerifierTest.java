@@ -251,6 +251,81 @@ class MoneyMigrationVerifierTest {
         eq(Long.class), eq("core-minor-v2-verified"), eq("core-minor-v2-verified"));
   }
 
+  @Test
+  void firstEligibleCheckLatchesTheCutover() {
+    List<Map<String, Object>> cleanRuns = new ArrayList<>();
+    LocalDate today = LocalDate.now(ZoneOffset.UTC);
+    for (int index = 0; index < 7; index++) {
+      cleanRuns.add(day(today.minusDays(index), true, index == 0));
+    }
+    JdbcTemplate jdbcTemplate = checkpointWithDays(cleanRuns);
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("readyForAuthoritativeCutover", true)
+        .containsEntry("cutoverLatched", true);
+    verify(jdbcTemplate).update(argThat((String sql) -> sql.contains("'minor-authoritative-cutover-v1'")
+        && sql.contains("ON CONFLICT (migration_key) DO UPDATE")));
+  }
+
+  @Test
+  void latchedCutoverStaysReadyAfterDaysWithoutChecks() {
+    // The computer was off: only today's check exists, but the cutover was latched earlier.
+    JdbcTemplate jdbcTemplate = checkpointWithDays(List.of(day(LocalDate.now(ZoneOffset.UTC), true, true)));
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(1L);
+    when(jdbcTemplate.queryForObject(contains("latch.migration_key = 'minor-authoritative-cutover-v1'"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("zeroIssueFullCheckStreak", 1)
+        .containsEntry("cutoverLatched", true)
+        .containsEntry("readyForAuthoritativeCutover", true)
+        .containsEntry("cutoverBlockers", List.of());
+    verify(jdbcTemplate, never()).update(contains("'minor-authoritative-cutover-v1'"));
+    verify(jdbcTemplate).queryForObject(argThat((String sql) -> sql.contains("latch.migration_key")
+        && MoneyMigrationVerifier.CUTOVER_GUARD_MARKERS.stream().allMatch(key -> sql.contains("'" + key + "'"))
+        && sql.contains("= " + MoneyMigrationVerifier.CUTOVER_GUARD_MARKERS.size())), eq(Long.class));
+  }
+
+  @Test
+  void latchWithoutVerifiedRestoreIsNotReady() {
+    JdbcTemplate jdbcTemplate = checkpointWithDays(List.of(day(LocalDate.now(ZoneOffset.UTC), true, true)));
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(0L);
+    when(jdbcTemplate.queryForObject(contains("latch.migration_key = 'minor-authoritative-cutover-v1'"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("readyForAuthoritativeCutover", false)
+        .containsEntry("cutoverBlockers", List.of("verified backup restore rehearsal is required"));
+  }
+
+  @Test
+  void latchedCutoverIsNotReadyWhenTheCheckpointIsStale() {
+    JdbcTemplate jdbcTemplate = checkpointWithDays(List.of());
+    when(jdbcTemplate.queryForMap(contains("run_id::text AS run_id"), eq("core-minor-v2-verified")))
+        .thenReturn(Map.of("run_id", "old-run", "checked_rows", 42L,
+            "issue_count", 0L, "finished_at", Timestamp.from(Instant.now().minus(27, java.time.temporal.ChronoUnit.HOURS))));
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(1L);
+    when(jdbcTemplate.queryForObject(contains("latch.migration_key = 'minor-authoritative-cutover-v1'"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("verified", false)
+        .containsEntry("readyForAuthoritativeCutover", false);
+  }
+
   private JdbcTemplate checkpointWithDays(List<Map<String, Object>> days) {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(contains("money_migration_runs WHERE migration_key"),

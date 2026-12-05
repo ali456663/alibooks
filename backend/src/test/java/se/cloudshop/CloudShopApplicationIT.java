@@ -384,6 +384,35 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void cutoverLatchAndRestoreEvidenceAreReadFromTheRealLedger() {
+    new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+      jdbc.update("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) "
+          + "VALUES ('backup-restore-v1', 'verified-bundle', 'verified-restore') "
+          + "ON CONFLICT (migration_key) DO UPDATE SET source_unit = EXCLUDED.source_unit, "
+          + "target_unit = EXCLUDED.target_unit, applied_at = CURRENT_TIMESTAMP");
+      jdbc.update("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) "
+          + "VALUES ('minor-authoritative-cutover-v1', 'seven-day-streak', 'minor-authoritative') "
+          + "ON CONFLICT (migration_key) DO UPDATE SET applied_at = CURRENT_TIMESTAMP");
+
+      var verifier = new se.cloudshop.config.MoneyMigrationVerifier(jdbc, true, 26L);
+      verifier.run();
+      assertThat(verifier.status())
+          .containsEntry("verified", true)
+          .containsEntry("verifiedBackupRestore", true)
+          .containsEntry("cutoverLatched", true)
+          .containsEntry("readyForAuthoritativeCutover", true);
+
+      // A newer migration marker invalidates the latch until the seven-day gate is met again.
+      jdbc.update("UPDATE money_migration_ledger SET applied_at = CURRENT_TIMESTAMP + INTERVAL '1 second' "
+          + "WHERE migration_key = 'stripe-numeric-v1'");
+      var afterNewMarker = new se.cloudshop.config.MoneyMigrationVerifier(jdbc, true, 26L);
+      afterNewMarker.run();
+      assertThat(afterNewMarker.status()).containsEntry("cutoverLatched", false);
+      transaction.setRollbackOnly();
+    });
+  }
+
+  @Test
   void misorderedMoneyGuardArgumentsBlockCheckpointAndFullVerification() {
     new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
       jdbc.execute("DROP TRIGGER a_expenses_money_integrity_guard ON expenses");
