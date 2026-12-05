@@ -150,3 +150,20 @@ stoppa de rapporter som annu raknar i hela kronor.
   `customer_orders` och `invoice_payments`.
 - Tjanste-, betalnings- och aterbetalningsformularen i frontend tar emot
   decimaler (`step="0.01"`) och skickar exakta oren via `parseSekInputToMinor`.
+
+## Steg 4b-4: aterstaende beloppstabeller i exakta oren
+
+- `db/migrations/001_startup_schema_patch.sql` och `DatabaseSchemaPatch.java`
+  migrerar samtliga aterstaende beloppskolumner till `numeric(19, 2)`:
+  `supplier_invoice_payments.amount`, `card_purchases` (`net_amount`,
+  `vat_amount`, `total_amount`), `stripe_payouts` (`gross_amount`, `fee_amount`,
+  `net_amount`), `bank_reconciliation_entries.amount`, `vat_filings`
+  (`output_vat`, `input_vat`, `vat_to_pay`), `owner_transactions.amount` och
+  `audit_events.amount` (markor `remaining-money-tables-minor-v2`).
+- Samtliga 32 beloppskolumner over alla 13 tabeller i `MoneyMigrationVerifier`
+  ar nu migrerade till `numeric(19, 2)` med exakt 2-decimalers shadow-validering.
+- `SupplierPayment`, `CardPurchase`, `StripePayout`, `BankReconciliationEntry`,
+  `VatFiling`, `OwnerTransaction`, `AuditEvent`, deras DTOs/controllers,
+  `AccountingService` och frontend-formularen hanterar nu exakta oren.
+- Samtliga 664/664 backend-enhetstester, `check:migrations` (585/585) och
+  `check:backend-wiring` passerade.

@@ -249,7 +249,7 @@ class SupplierControllerTest {
     assertThat(updatedInvoice.getPaymentReference()).isEqualTo("BANK-1");
     assertThat(updatedInvoice.getPaymentHistory()).contains("2026-07-20 - 100 SEK - BANK-1");
     verify(accountingService).createSupplierInvoiceEntries(invoice);
-    verify(accountingService).createSupplierInvoicePaymentEntries(invoice, LocalDate.of(2026, 7, 20), 100, "BANK-1");
+    verify(accountingService).createSupplierInvoicePaymentEntriesMinor(invoice, LocalDate.of(2026, 7, 20), 10_000L, "BANK-1");
   }
 
   @Test

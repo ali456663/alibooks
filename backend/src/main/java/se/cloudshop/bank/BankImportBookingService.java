@@ -58,26 +58,12 @@ public class BankImportBookingService {
 
   private BankReconciliationEntry save(BankImportRow row, String type, String status, String label, JournalEntry journalEntry, String authorization) {
     BankReconciliationEntry entry = new BankReconciliationEntry(new CreateBankReconciliationEntryRequest(
-        row.bankRowId(), row.date(), row.description(), row.reference(), row.amount(), type, status, label));
+        row.bankRowId(), row.date(), row.description(), row.reference(), row.amount(), row.resolvedAmountMinor(), type, status, label));
     if ("booked".equals(status)) entry.linkJournalEntry(journalEntry);
     BankReconciliationEntry saved = rows.save(entry);
     audit.record("bank", "bank_reconciliation_entry", saved.getId(), "bank_reconciliation_entry_created",
-        saved.getBankRowId(), "Bank reconciliation entry created.", wholeKrona(saved), authorization);
+        saved.getBankRowId(), "Bank reconciliation entry created.", Math.toIntExact(saved.getAmountMinorValue() / 100L), authorization);
     return saved;
-  }
-
-  private int wholeKrona(BankReconciliationEntry entry) {
-    long amountMinor = entry.getAmountMinorValue();
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankradens auditbelopp innehaller oren och kan inte sparas som hela kronor.");
-    }
-    try {
-      return Math.toIntExact(amountMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankradens auditbelopp ligger utanfor stodet for hela kronor.", exception);
-    }
   }
 
   private void validate(BankImportRow row) {

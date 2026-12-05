@@ -4083,31 +4083,36 @@ function App() {
 
   async function updateSupplierInvoiceStatus(invoiceId, status, paidAmountOverride = null, paymentReferenceOverride = "") {
     const currentInvoice = supplierInvoices.find((invoice) => String(invoice.id) === String(invoiceId));
-    const remainingAmount = currentInvoice ? supplierInvoiceRemainingAmount(currentInvoice) : 0;
+    const remainingAmountMinor = currentInvoice
+      ? (currentInvoice.totalAmountMinor !== undefined && currentInvoice.totalAmountMinor !== null
+          ? BigInt(currentInvoice.totalAmountMinor) - BigInt(currentInvoice.paidAmountMinor ?? 0)
+          : BigInt(supplierInvoiceRemainingAmount(currentInvoice)) * 100n)
+      : 0n;
     const paymentInput = paidAmountOverride !== null && paidAmountOverride !== undefined
       ? paidAmountOverride
-      : supplierPaymentAmounts[invoiceId] || remainingAmount;
-    const paidAmount = status === "paid" ? parseWholeSekInput(paymentInput) : 0;
+      : (supplierPaymentAmounts[invoiceId] ?? minorToInputString(remainingAmountMinor));
+    const paidAmountMinor = status === "paid" ? parseSekInputToMinor(paymentInput) : 0n;
+    const paidAmount = paidAmountMinor === null ? null : Number(paidAmountMinor / 100n);
     const paymentReference = paymentReferenceOverride || supplierPaymentReferences[invoiceId] || "";
 
-    if (status !== "paid" && currentInvoice && (["paid", "partial", "booked"].includes(currentInvoice.status) || supplierInvoicePaidAmount(currentInvoice) > 0)) {
+    if (status !== "paid" && currentInvoice && (["paid", "partial", "booked"].includes(currentInvoice.status) || supplierInvoicePaidAmount(currentInvoice) > 0 || (currentInvoice.paidAmountMinor || 0) > 0)) {
       setSupplierMessage(language === "sv"
         ? "Leverantorsfakturan har redan betalning eller bokforingshistorik. Skapa rattelse eller korrigerande post i stallet for att backa status."
         : "The supplier invoice already has payment or bookkeeping history. Create a correction or adjusting entry instead of moving the status backwards.");
       return;
     }
 
-    if (status === "paid" && paidAmount === null) {
-      setSupplierMessage(language === "sv" ? "Betalbelopp maste anges i hela kronor tills ore-stod ar klart." : "Payment amount must be entered in whole SEK until minor-unit support is complete.");
+    if (status === "paid" && paidAmountMinor === null) {
+      setSupplierMessage(language === "sv" ? "Betalbelopp maste anges med hogst 2 decimaler." : "Payment amount must have at most 2 decimals.");
       return;
     }
 
-    if (status === "paid" && paidAmount <= 0) {
+    if (status === "paid" && paidAmountMinor <= 0n) {
       setSupplierMessage(language === "sv" ? "Skriv ett betalbelopp som ar storre an 0." : "Enter a payment amount greater than 0.");
       return;
     }
 
-    if (status === "paid" && paidAmount > remainingAmount) {
+    if (status === "paid" && paidAmountMinor > remainingAmountMinor) {
       setSupplierMessage(language === "sv" ? "Betalbeloppet kan inte vara storre an kvar att betala." : "Payment amount cannot be greater than remaining amount.");
       return;
     }
@@ -4122,7 +4127,7 @@ function App() {
         body: JSON.stringify({
           status,
           paidAt: status === "paid" ? dateInputString(new Date()) : null,
-          paidAmount: status === "paid" ? paidAmount : null,
+          paidAmountMinor: status === "paid" ? Number(paidAmountMinor) : null,
           paymentReference: status === "paid" ? paymentReference : ""
         })
       });
@@ -4498,14 +4503,14 @@ function App() {
     setOwnerTransactionMessage("");
     setError("");
 
-    const amount = parseWholeSekInput(ownerTransactionAmount);
+    const amountMinor = parseSekInputToMinor(ownerTransactionAmount);
 
-    if (amount === null) {
-      setOwnerTransactionMessage(language === "sv" ? "Beloppet maste anges i hela kronor tills ore-stod ar klart." : "Amount must be entered in whole SEK until minor-unit support is complete.");
+    if (amountMinor === null) {
+      setOwnerTransactionMessage(language === "sv" ? "Beloppet maste anges med hogst 2 decimaler." : "Amount must have at most 2 decimals.");
       return;
     }
 
-    if (amount <= 0) {
+    if (amountMinor <= 0n) {
       setOwnerTransactionMessage(language === "sv" ? "Beloppet maste vara storre an 0." : "Amount must be greater than 0.");
       return;
     }
@@ -4515,10 +4520,11 @@ function App() {
       return;
     }
 
-    if (ownerTransactionType === "withdrawal" && amount > ownerSafeWithdrawalEstimate) {
+    const amount = Number(amountMinor / 100n);
+    if (ownerTransactionType === "withdrawal" && amountMinor > BigInt(Math.round(ownerSafeWithdrawalEstimate)) * 100n) {
       setOwnerTransactionMessage(language === "sv"
-        ? `Uttaget stoppades. Saker uttagsmarginal ar ${ownerSafeWithdrawalEstimate} SEK efter moms och kostnadsreserv, men du forsoker ta ut ${amount} SEK.`
-        : `Withdrawal blocked. Safe withdrawal room is ${ownerSafeWithdrawalEstimate} SEK after VAT and expense reserve, but you are trying to withdraw ${amount} SEK.`);
+        ? `Uttaget stoppades. Saker uttagsmarginal ar ${ownerSafeWithdrawalEstimate} SEK efter moms och kostnadsreserv, men du forsoker ta ut ${formatMinorAmount(amountMinor, language)}.`
+        : `Withdrawal blocked. Safe withdrawal room is ${ownerSafeWithdrawalEstimate} SEK after VAT and expense reserve, but you are trying to withdraw ${formatMinorAmount(amountMinor, language)}.`);
       return;
     }
 
@@ -4527,6 +4533,7 @@ function App() {
       type: ownerTransactionType,
       date: ownerTransactionDate,
       amount,
+      amountMinor: Number(amountMinor),
       description: ownerTransactionDescription.trim() || ownerTransactionTypeLabel(ownerTransactionType),
       reference: ownerTransactionReference.trim()
     };
@@ -6003,8 +6010,8 @@ function App() {
     setCardPurchaseMessage("");
     setError("");
 
-    const totalAmount = parseWholeSekInput(cardPurchaseTotalAmount);
-    const vatAmount = parseWholeSekInput(cardPurchaseVatAmount);
+    const totalAmountMinor = parseSekInputToMinor(cardPurchaseTotalAmount);
+    const vatAmountMinor = String(cardPurchaseVatAmount || "").trim() === "" ? 0n : parseSekInputToMinor(cardPurchaseVatAmount);
 
     if (!cardPurchaseDate) {
       setCardPurchaseMessage(language === "sv" ? "Valj kopdatum." : "Choose purchase date.");
@@ -6014,8 +6021,8 @@ function App() {
       setCardPurchaseMessage(language === "sv" ? "Skriv butik/leverantor." : "Enter merchant/supplier.");
       return;
     }
-    if (totalAmount === null || vatAmount === null || totalAmount <= 0 || vatAmount < 0 || vatAmount > totalAmount) {
-      setCardPurchaseMessage(language === "sv" ? "Kontrollera totalbelopp och moms." : "Check total amount and VAT.");
+    if (totalAmountMinor === null || vatAmountMinor === null || totalAmountMinor <= 0n || vatAmountMinor < 0n || vatAmountMinor > totalAmountMinor) {
+      setCardPurchaseMessage(language === "sv" ? "Kontrollera totalbelopp och moms (hogst 2 decimaler)." : "Check total amount and VAT (at most 2 decimals).");
       return;
     }
 
@@ -6031,8 +6038,8 @@ function App() {
         cardHolder: cardPurchaseCardHolder,
         cardLast4: cardPurchaseLast4,
         reference: cardPurchaseReference,
-        totalAmount,
-        vatAmount,
+        totalAmountMinor: Number(totalAmountMinor),
+        vatAmountMinor: Number(vatAmountMinor),
         category: cardPurchaseCategory,
         clearingAccount: "2890"
       })
@@ -6791,8 +6798,8 @@ function App() {
     setError("");
     setStripePayoutMessage("");
 
-    const grossAmount = Number(stripePayoutGrossAmount);
-    const feeAmount = Number(stripePayoutFeeAmount || 0);
+    const grossAmountMinor = parseSekInputToMinor(stripePayoutGrossAmount);
+    const feeAmountMinor = String(stripePayoutFeeAmount || "").trim() === "" ? 0n : parseSekInputToMinor(stripePayoutFeeAmount);
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(stripePayoutDate)) {
       setError(language === "sv" ? "Utbetalningsdatum maste vara YYYY-MM-DD." : "Payout date must be YYYY-MM-DD.");
@@ -6804,18 +6811,18 @@ function App() {
       return;
     }
 
-    if (!Number.isFinite(grossAmount) || grossAmount <= 0) {
-      setError(language === "sv" ? "Bruttobelopp fran Stripe maste vara storre an 0." : "Stripe gross amount must be greater than 0.");
+    if (grossAmountMinor === null || grossAmountMinor <= 0n) {
+      setError(language === "sv" ? "Bruttobelopp fran Stripe maste vara storre an 0 (hogst 2 decimaler)." : "Stripe gross amount must be greater than 0 (at most 2 decimals).");
       return;
     }
 
-    if (!Number.isFinite(feeAmount) || feeAmount < 0) {
-      setError(language === "sv" ? "Stripe-avgift kan inte vara negativ." : "Stripe fee cannot be negative.");
+    if (feeAmountMinor === null || feeAmountMinor < 0n) {
+      setError(language === "sv" ? "Stripe-avgift kan inte vara negativ (hogst 2 decimaler)." : "Stripe fee cannot be negative (at most 2 decimals).");
       return;
     }
 
-    if (feeAmount > grossAmount) {
-      setError(language === "sv" ? "Stripe-avgift kan inte vara storre an bruttobeloppet." : "Stripe fee cannot be greater than the gross amount.");
+    if (feeAmountMinor >= grossAmountMinor) {
+      setError(language === "sv" ? "Stripe-avgift maste vara mindre an bruttobeloppet." : "Stripe fee must be less than the gross amount.");
       return;
     }
 
@@ -6827,8 +6834,8 @@ function App() {
       },
       body: JSON.stringify({
         payoutDate: stripePayoutDate,
-        grossAmount,
-        feeAmount,
+        grossAmountMinor: Number(grossAmountMinor),
+        feeAmountMinor: Number(feeAmountMinor),
         reference: stripePayoutReference
       })
     });
@@ -6841,8 +6848,8 @@ function App() {
 
     setStripePayoutMessage(
       language === "sv"
-        ? `Stripe-utbetalning bokford: ${grossAmount - feeAmount} SEK till bank och ${feeAmount} SEK avgift.`
-        : `Stripe payout booked: ${grossAmount - feeAmount} SEK to bank and ${feeAmount} SEK fee.`
+        ? `Stripe-utbetalning bokford: ${formatMinorAmount(grossAmountMinor - feeAmountMinor, language)} till bank och ${formatMinorAmount(feeAmountMinor, language)} avgift.`
+        : `Stripe payout booked: ${formatMinorAmount(grossAmountMinor - feeAmountMinor, language)} to bank and ${formatMinorAmount(feeAmountMinor, language)} fee.`
     );
     setStripePayoutGrossAmount("");
     setStripePayoutFeeAmount("");

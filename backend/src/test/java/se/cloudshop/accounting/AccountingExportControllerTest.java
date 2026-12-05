@@ -103,9 +103,9 @@ class AccountingExportControllerTest {
     VatFiling filing = new VatFiling();
     ReflectionTestUtils.setField(filing, "periodFrom", LocalDate.of(2026, 7, 1));
     ReflectionTestUtils.setField(filing, "periodTo", LocalDate.of(2026, 7, 31));
-    ReflectionTestUtils.setField(filing, "outputVat", 1250);
-    ReflectionTestUtils.setField(filing, "inputVat", 0);
-    ReflectionTestUtils.setField(filing, "vatToPay", 1250);
+    ReflectionTestUtils.setField(filing, "outputVat", new java.math.BigDecimal("1250.00"));
+    ReflectionTestUtils.setField(filing, "inputVat", new java.math.BigDecimal("0.00"));
+    ReflectionTestUtils.setField(filing, "vatToPay", new java.math.BigDecimal("1250.00"));
     ReflectionTestUtils.setField(filing, "outputVatMinor", 125050L);
     ReflectionTestUtils.setField(filing, "inputVatMinor", 0L);
     ReflectionTestUtils.setField(filing, "vatToPayMinor", 125050L);

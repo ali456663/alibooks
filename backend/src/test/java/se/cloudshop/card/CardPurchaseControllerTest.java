@@ -93,19 +93,20 @@ class CardPurchaseControllerTest {
   }
 
   @Test
-  void bookCardPurchaseStopsWhenMinorShadowContainsOre() {
-    CardPurchase purchase = new CardPurchase(
-        LocalDate.of(2026, 8, 17), "Adobe", "Ali", "1234", "card-ore", 125, 25, "5420", "2890");
-    org.springframework.test.util.ReflectionTestUtils.setField(purchase, "totalAmountMinor", 12_501L);
+  void bookCardPurchaseBooksExactOreAmountsAsExpense() {
+    CardPurchase purchase = CardPurchase.ofMinor(
+        LocalDate.of(2026, 8, 17), "Adobe", "Ali", "1234", "card-ore", 12_550L, 2_510L, "5420", "2890");
     when(cardPurchaseRepository.findById(2L)).thenReturn(Optional.of(purchase));
+    when(expenseRepository.save(any(Expense.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    when(cardPurchaseRepository.save(any(CardPurchase.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-    assertThatThrownBy(() -> cardPurchaseController.bookCardPurchaseAsExpense(authorizationHeader(), 2L))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("kortköpets totalbelopp")
-        .hasMessageContaining("ören");
+    CardPurchase saved = cardPurchaseController.bookCardPurchaseAsExpense(authorizationHeader(), 2L);
 
-    verify(expenseRepository, never()).save(any(Expense.class));
-    verify(accountingService, never()).createExpenseEntries(any(Expense.class));
+    assertThat(saved.getStatus()).isEqualTo("booked");
+    assertThat(saved.getNetAmountMinor()).isEqualTo(10_040L);
+    assertThat(saved.getVatAmountMinor()).isEqualTo(2_510L);
+    assertThat(saved.getTotalAmountMinor()).isEqualTo(12_550L);
+    verify(accountingService).createExpenseEntries(any(Expense.class));
   }
 
   private String authorizationHeader() {

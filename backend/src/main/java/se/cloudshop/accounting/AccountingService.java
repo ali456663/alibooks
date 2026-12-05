@@ -333,22 +333,25 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe payout reference is already booked.");
     }
 
-    if (request.grossAmount() <= 0) {
+    long grossAmountMinor = request.resolvedGrossAmountMinor();
+    long feeAmountMinor = request.resolvedFeeAmountMinor();
+
+    if (grossAmountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe gross amount must be greater than zero.");
     }
 
-    if (request.feeAmount() < 0) {
+    if (feeAmountMinor < 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe fee cannot be negative.");
     }
 
-    if (request.feeAmount() >= request.grossAmount()) {
+    if (feeAmountMinor >= grossAmountMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe fee must be less than gross amount.");
     }
 
     LocalDate voucherDate = request.payoutDate();
     requireUnlockedAccountingDate(voucherDate);
 
-    int netPayout = request.grossAmount() - request.feeAmount();
+    long netPayoutMinor = Math.subtractExact(grossAmountMinor, feeAmountMinor);
     String description = "Stripe payout";
     if (!reference.isBlank()) {
       description += " " + reference;
@@ -357,48 +360,48 @@ public class AccountingService {
     String voucherNumber = voucherNumberService.nextVoucherNumber("SU");
     Account bank = account("1930");
     Account stripeReceivable = account("1580");
-    Account bankFees = request.feeAmount() > 0 ? account("6570") : null;
+    Account bankFees = feeAmountMinor > 0L ? account("6570") : null;
     List<JournalEntry> entries = new ArrayList<>();
 
-    JournalEntry bankEntry = journalEntryRepository.save(new JournalEntry(
+    JournalEntry bankEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         bank,
         voucherNumber,
-        netPayout,
-        0,
+        netPayoutMinor,
+        0L,
         description,
         voucherDate
     ));
     entries.add(bankEntry);
 
-    if (request.feeAmount() > 0) {
-      entries.add(journalEntryRepository.save(new JournalEntry(
+    if (feeAmountMinor > 0L) {
+      entries.add(journalEntryRepository.save(JournalEntry.ofMinor(
           null,
           bankFees,
           voucherNumber,
-          request.feeAmount(),
-          0,
+          feeAmountMinor,
+          0L,
           description + " fee",
           voucherDate
       )));
     }
 
-    JournalEntry stripeEntry = journalEntryRepository.save(new JournalEntry(
+    JournalEntry stripeEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         stripeReceivable,
         voucherNumber,
-        0,
-        request.grossAmount(),
+        0L,
+        grossAmountMinor,
         description,
         voucherDate
     ));
     entries.add(stripeEntry);
 
     try {
-      stripePayoutRepository.saveAndFlush(new StripePayout(
+      stripePayoutRepository.saveAndFlush(StripePayout.ofMinor(
           voucherDate,
-          request.grossAmount(),
-          request.feeAmount(),
+          grossAmountMinor,
+          feeAmountMinor,
           reference,
           voucherNumber
       ));
@@ -541,13 +544,17 @@ public class AccountingService {
   }
 
   public void createSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate paymentDate) {
-    createSupplierInvoicePaymentEntries(supplierInvoice, paymentDate, supplierInvoice.getRemainingAmount(), "");
+    createSupplierInvoicePaymentEntriesMinor(supplierInvoice, paymentDate, supplierInvoice.getRemainingAmountMinor(), "");
   }
 
   public void createSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate paymentDate, int paidAmount, String paymentReference) {
+    createSupplierInvoicePaymentEntriesMinor(supplierInvoice, paymentDate, Math.multiplyExact((long) paidAmount, 100L), paymentReference);
+  }
+
+  public void createSupplierInvoicePaymentEntriesMinor(SupplierInvoice supplierInvoice, LocalDate paymentDate, long paidAmountMinor, String paymentReference) {
     LocalDate voucherDate = requireExplicitAccountingDate(paymentDate, "Supplier invoice payment date is required.");
     String reference = paymentReference == null ? "" : paymentReference.trim();
-    if (hasSupplierInvoicePaymentEntry(supplierInvoice, voucherDate, paidAmount, reference)) {
+    if (hasSupplierInvoicePaymentEntryMinor(supplierInvoice, voucherDate, paidAmountMinor, reference)) {
       return;
     }
 
@@ -557,16 +564,16 @@ public class AccountingService {
 
     requireUnlockedAccountingDate(voucherDate);
 
-    if (paidAmount <= 0) {
+    if (paidAmountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice payment amount must be greater than zero.");
     }
 
-    if (paidAmount > supplierInvoice.getRemainingAmount()) {
+    if (paidAmountMinor > supplierInvoice.getRemainingAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice payment amount cannot be greater than remaining amount.");
     }
 
     if (usesCashMethod()) {
-      createCashMethodSupplierInvoicePaymentEntries(supplierInvoice, voucherDate, paidAmount, reference);
+      createCashMethodSupplierInvoicePaymentEntries(supplierInvoice, voucherDate, paidAmountMinor, reference);
       return;
     }
 
@@ -578,25 +585,25 @@ public class AccountingService {
       description += " " + reference;
     }
 
-    journalEntryRepository.save(new JournalEntry(
+    journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         null,
         supplierInvoice,
         payables,
         voucherNumber,
-        paidAmount,
-        0,
+        paidAmountMinor,
+        0L,
         description,
         voucherDate
     ));
-    journalEntryRepository.save(new JournalEntry(
+    journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         null,
         supplierInvoice,
         bank,
         voucherNumber,
-        0,
-        paidAmount,
+        0L,
+        paidAmountMinor,
         description,
         voucherDate
     ));
@@ -607,12 +614,11 @@ public class AccountingService {
         .anyMatch(entry -> "supplier_invoice".equals(entry.getSourceType()));
   }
 
-  private boolean hasSupplierInvoicePaymentEntry(SupplierInvoice supplierInvoice, LocalDate voucherDate, int paidAmount, String reference) {
+  private boolean hasSupplierInvoicePaymentEntryMinor(SupplierInvoice supplierInvoice, LocalDate voucherDate, long paidAmountMinor, String reference) {
     if (reference.isBlank()) {
       return false;
     }
 
-    long paidAmountMinor = Math.multiplyExact((long) paidAmount, 100L);
     return journalEntryRepository.findBySupplierInvoice(supplierInvoice).stream()
         .anyMatch(entry -> "supplier_invoice_payment".equals(entry.getSourceType())
             && voucherDate.equals(entry.getVoucherDate())
@@ -786,7 +792,7 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction is required.");
     }
 
-    if (transaction.getAmount() <= 0) {
+    if (transaction.getAmountMinorValue() <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction amount must be greater than zero.");
     }
 
@@ -817,7 +823,7 @@ public class AccountingService {
         ? "Owner equity transaction"
         : transaction.getDescription().trim();
 
-    long amountMinor = Math.multiplyExact((long) transaction.getAmount(), 100L);
+    long amountMinor = transaction.getAmountMinorValue();
     JournalEntry debitEntry = journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         account(transaction.getDebitAccount()),
@@ -3415,14 +3421,14 @@ public class AccountingService {
     ));
   }
 
-  private void createCashMethodSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate voucherDate, int paidAmount, String reference) {
-    int amount = Math.min(paidAmount, supplierInvoice.getRemainingAmount());
-    if (amount <= 0) {
+  private void createCashMethodSupplierInvoicePaymentEntries(SupplierInvoice supplierInvoice, LocalDate voucherDate, long paidAmountMinor, String reference) {
+    long amountMinor = Math.min(paidAmountMinor, supplierInvoice.getRemainingAmountMinor());
+    if (amountMinor <= 0L) {
       return;
     }
 
-    int vatAmount = cashMethodVatForSupplierInvoicePayment(supplierInvoice, amount);
-    int netAmount = amount - vatAmount;
+    long vatAmountMinor = cashMethodVatForSupplierInvoicePaymentMinor(supplierInvoice, amountMinor);
+    long netAmountMinor = Math.subtractExact(amountMinor, vatAmountMinor);
     String voucherNumber = voucherNumberService.nextVoucherNumber("LB");
     Account expenseAccount = account(supplierInvoice.getCategory() == null || supplierInvoice.getCategory().isBlank()
         ? "5420"
@@ -3434,40 +3440,40 @@ public class AccountingService {
       description += " " + reference;
     }
 
-    journalEntryRepository.save(new JournalEntry(
+    journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         null,
         supplierInvoice,
         expenseAccount,
         voucherNumber,
-        netAmount,
-        0,
+        netAmountMinor,
+        0L,
         description,
         voucherDate
     ));
 
-    if (vatAmount > 0) {
-      journalEntryRepository.save(new JournalEntry(
+    if (vatAmountMinor > 0L) {
+      journalEntryRepository.save(JournalEntry.ofMinor(
           null,
           null,
           supplierInvoice,
           inputVat,
           voucherNumber,
-          vatAmount,
-          0,
+          vatAmountMinor,
+          0L,
           "Supplier invoice VAT - cash method: " + supplierInvoice.getDescription(),
           voucherDate
       ));
     }
 
-    journalEntryRepository.save(new JournalEntry(
+    journalEntryRepository.save(JournalEntry.ofMinor(
         null,
         null,
         supplierInvoice,
         bank,
         voucherNumber,
-        0,
-        amount,
+        0L,
+        amountMinor,
         description,
         voucherDate
     ));
@@ -3509,18 +3515,18 @@ public class AccountingService {
         .longValueExact();
   }
 
-  private int cashMethodVatForSupplierInvoicePayment(SupplierInvoice supplierInvoice, int paidAmount) {
-    int invoiceTotal = wholeKronaFromMinor(supplierInvoice.getTotalAmountMinor(), supplierInvoice.getTotalAmount(), "leverantörsfakturans totalbelopp");
-    int invoiceVat = wholeKronaFromMinor(supplierInvoice.getVatAmountMinor(), supplierInvoice.getVatAmount(), "leverantörsfakturans momsbelopp");
-    if (invoiceTotal <= 0 || invoiceVat <= 0) {
-      return 0;
+  private long cashMethodVatForSupplierInvoicePaymentMinor(SupplierInvoice supplierInvoice, long paidAmountMinor) {
+    long invoiceTotalMinor = supplierInvoice.getTotalAmountMinor() == null ? Math.multiplyExact((long) supplierInvoice.getTotalAmount(), 100L) : supplierInvoice.getTotalAmountMinor();
+    long invoiceVatMinor = supplierInvoice.getVatAmountMinor() == null ? Math.multiplyExact((long) supplierInvoice.getVatAmount(), 100L) : supplierInvoice.getVatAmountMinor();
+    if (invoiceTotalMinor <= 0L || invoiceVatMinor <= 0L) {
+      return 0L;
     }
 
-    int previouslyPaid = Math.max(wholeKronaFromMinor(supplierInvoice.getPaidAmountMinor(), supplierInvoice.getPaidAmount(), "leverantörsfakturans tidigare betalt"), 0);
-    int paidAfterThisPayment = (int) Math.min((long) previouslyPaid + paidAmount, invoiceTotal);
-    int previousVat = WholeKronaMath.roundedRatio(invoiceVat, previouslyPaid, invoiceTotal);
-    int vatAfterThisPayment = WholeKronaMath.roundedRatio(invoiceVat, paidAfterThisPayment, invoiceTotal);
-    return Math.max(vatAfterThisPayment - previousVat, 0);
+    long previouslyPaidMinor = Math.max(supplierInvoice.getPaidAmountMinor() == null ? Math.multiplyExact((long) supplierInvoice.getPaidAmount(), 100L) : supplierInvoice.getPaidAmountMinor(), 0L);
+    long paidAfterThisPaymentMinor = Math.min(Math.addExact(previouslyPaidMinor, paidAmountMinor), invoiceTotalMinor);
+    long previousVatMinor = roundedRatioMinor(invoiceVatMinor, previouslyPaidMinor, invoiceTotalMinor);
+    long vatAfterThisPaymentMinor = roundedRatioMinor(invoiceVatMinor, paidAfterThisPaymentMinor, invoiceTotalMinor);
+    return Math.max(vatAfterThisPaymentMinor - previousVatMinor, 0L);
   }
 
   private boolean usesCashMethod() {

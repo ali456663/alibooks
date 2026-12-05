@@ -1,11 +1,16 @@
 package se.cloudshop.accounting;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -23,7 +28,12 @@ public class OwnerTransaction {
   @Column(name = "transaction_date")
   private LocalDate date;
 
-  private int amount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal amount = BigDecimal.ZERO.setScale(2);
+  @Column(name = "amount_minor")
+  private Long amountMinor;
+  @Column(name = "currency_code", nullable = false, length = 3)
+  private String currencyCode = "SEK";
   private String description;
   private String reference;
   private String debitAccount;
@@ -46,9 +56,23 @@ public class OwnerTransaction {
       String debitAccount,
       String creditAccount
   ) {
+    this(type, date, Math.multiplyExact((long) amount, 100L), description, reference, debitAccount, creditAccount, true);
+  }
+
+  private OwnerTransaction(
+      String type,
+      LocalDate date,
+      long amountMinor,
+      String description,
+      String reference,
+      String debitAccount,
+      String creditAccount,
+      boolean minorUnits
+  ) {
     this.type = type;
     this.date = date;
-    this.amount = amount;
+    this.amountMinor = amountMinor;
+    this.amount = BigDecimal.valueOf(amountMinor, 2);
     this.description = description;
     this.reference = reference;
     this.debitAccount = debitAccount;
@@ -56,6 +80,28 @@ public class OwnerTransaction {
     this.status = "draft";
     this.createdAt = Instant.now();
     this.updatedAt = this.createdAt;
+  }
+
+  public static OwnerTransaction ofMinor(
+      String type,
+      LocalDate date,
+      long amountMinor,
+      String description,
+      String reference,
+      String debitAccount,
+      String creditAccount
+  ) {
+    return new OwnerTransaction(type, date, amountMinor, description, reference, debitAccount, creditAccount, true);
+  }
+
+  @PostLoad
+  @PrePersist
+  @PreUpdate
+  private void synchronizeMinorUnits() {
+    if (amountMinor == null) {
+      amountMinor = amount == null ? 0L : amount.movePointRight(2).longValueExact();
+    }
+    amount = BigDecimal.valueOf(amountMinor, 2);
   }
 
   public Long getId() {
@@ -71,7 +117,20 @@ public class OwnerTransaction {
   }
 
   public int getAmount() {
-    return amount;
+    return amount == null ? 0 : amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
+  }
+
+  public Long getAmountMinor() {
+    return amountMinor;
+  }
+
+  @JsonIgnore
+  public long getAmountMinorValue() {
+    return amountMinor == null ? (amount == null ? 0L : amount.movePointRight(2).longValueExact()) : amountMinor;
+  }
+
+  public String getCurrencyCode() {
+    return currencyCode;
   }
 
   public String getDescription() {

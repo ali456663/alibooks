@@ -9,6 +9,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -22,9 +23,12 @@ public class VatFiling {
 
   private LocalDate periodFrom;
   private LocalDate periodTo;
-  private int outputVat;
-  private int inputVat;
-  private int vatToPay;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal outputVat = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal inputVat = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal vatToPay = BigDecimal.ZERO.setScale(2);
   @Column(name = "output_vat_minor")
   private Long outputVatMinor;
   @Column(name = "input_vat_minor")
@@ -49,12 +53,12 @@ public class VatFiling {
   public VatFiling(VatReport report, CreateVatFilingRequest request, String normalizedStatus) {
     this.periodFrom = report.periodFrom();
     this.periodTo = report.periodTo();
-    this.outputVat = report.outputVat();
-    this.inputVat = report.inputVat();
-    this.vatToPay = report.vatToPay();
-    this.outputVatMinor = toMinorUnits(this.outputVat);
-    this.inputVatMinor = toMinorUnits(this.inputVat);
-    this.vatToPayMinor = toMinorUnits(this.vatToPay);
+    this.outputVatMinor = toMinorUnits(report.outputVat());
+    this.inputVatMinor = toMinorUnits(report.inputVat());
+    this.vatToPayMinor = toMinorUnits(report.vatToPay());
+    this.outputVat = BigDecimal.valueOf(this.outputVatMinor, 2);
+    this.inputVat = BigDecimal.valueOf(this.inputVatMinor, 2);
+    this.vatToPay = BigDecimal.valueOf(this.vatToPayMinor, 2);
     this.status = normalizedStatus;
     this.submissionReference = clean(request.submissionReference());
     this.paymentReference = clean(request.paymentReference());
@@ -66,13 +70,13 @@ public class VatFiling {
 
   @PostLoad
   private void validateMinorUnitShadow() {
-    if (outputVatMinor != null && outputVatMinor.longValue() != toMinorUnits(outputVat)) {
+    if (outputVatMinor != null && !matchesMinor(outputVat, outputVatMinor)) {
       throw new IllegalStateException("VAT output shadow does not match the filing amount.");
     }
-    if (inputVatMinor != null && inputVatMinor.longValue() != toMinorUnits(inputVat)) {
+    if (inputVatMinor != null && !matchesMinor(inputVat, inputVatMinor)) {
       throw new IllegalStateException("VAT input shadow does not match the filing amount.");
     }
-    if (vatToPayMinor != null && vatToPayMinor.longValue() != toMinorUnits(vatToPay)) {
+    if (vatToPayMinor != null && !matchesMinor(vatToPay, vatToPayMinor)) {
       throw new IllegalStateException("VAT payable shadow does not match the filing amount.");
     }
     synchronizeMinorUnits();
@@ -81,9 +85,12 @@ public class VatFiling {
   @PrePersist
   @PreUpdate
   private void synchronizeMinorUnits() {
-    outputVatMinor = toMinorUnits(outputVat);
-    inputVatMinor = toMinorUnits(inputVat);
-    vatToPayMinor = toMinorUnits(vatToPay);
+    if (outputVatMinor == null) outputVatMinor = toMinorUnits(outputVat);
+    if (inputVatMinor == null) inputVatMinor = toMinorUnits(inputVat);
+    if (vatToPayMinor == null) vatToPayMinor = toMinorUnits(vatToPay);
+    outputVat = BigDecimal.valueOf(outputVatMinor, 2);
+    inputVat = BigDecimal.valueOf(inputVatMinor, 2);
+    vatToPay = BigDecimal.valueOf(vatToPayMinor, 2);
   }
 
   public Long getId() {
@@ -99,15 +106,27 @@ public class VatFiling {
   }
 
   public int getOutputVat() {
-    return outputVat;
+    return wholeKronaTruncated(outputVat);
   }
 
   public int getInputVat() {
-    return inputVat;
+    return wholeKronaTruncated(inputVat);
   }
 
   public int getVatToPay() {
-    return vatToPay;
+    return wholeKronaTruncated(vatToPay);
+  }
+
+  private static boolean matchesMinor(BigDecimal amount, long minor) {
+    return amount != null && amount.stripTrailingZeros().scale() <= 2 && amount.compareTo(BigDecimal.valueOf(minor, 2)) == 0;
+  }
+
+  private static long toMinorUnits(BigDecimal amount) {
+    return amount == null ? 0L : amount.movePointRight(2).longValueExact();
+  }
+
+  private static int wholeKronaTruncated(BigDecimal amount) {
+    return amount == null ? 0 : amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public Long getOutputVatMinor() {

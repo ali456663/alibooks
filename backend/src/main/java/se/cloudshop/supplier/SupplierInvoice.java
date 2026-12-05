@@ -326,11 +326,15 @@ public class SupplierInvoice {
   }
 
   public void registerPayment(LocalDate paidAt, int amount, String reference) {
+    registerPaymentMinor(paidAt, toMinorUnits(amount, "paymentAmount"), reference);
+  }
+
+  public void registerPaymentMinor(LocalDate paidAt, long amountMinor, String reference) {
     LocalDate paymentDate = paidAt == null ? LocalDate.now() : paidAt;
-    if ("cancelled".equals(status) || amount <= 0 || paidAmountMinorValue() < 0) {
+    if ("cancelled".equals(status) || amountMinor <= 0L || paidAmountMinorValue() < 0L) {
       throw new IllegalArgumentException("Supplier payment conflicts with invoice status or remaining amount.");
     }
-    long newPaidAmountMinor = Math.addExact(paidAmountMinorValue(), toMinorUnits(amount, "paymentAmount"));
+    long newPaidAmountMinor = Math.addExact(paidAmountMinorValue(), amountMinor);
     if (newPaidAmountMinor > totalAmountMinorValue()) {
       throw new IllegalArgumentException("Supplier payment conflicts with invoice status or remaining amount.");
     }
@@ -340,26 +344,30 @@ public class SupplierInvoice {
     this.paidAt = paymentDate;
     this.status = getRemainingAmountMinor() == 0 ? "paid" : "partial";
 
-    String historyLine = paymentHistoryLine(paymentDate, amount, this.paymentReference);
+    String historyLine = paymentHistoryLineMinor(paymentDate, amountMinor, this.paymentReference);
     this.paymentHistory = (paymentHistory == null || paymentHistory.isBlank())
         ? historyLine
         : paymentHistory + "\n" + historyLine;
-    this.paymentRows.add(new SupplierPayment(this, paymentDate, amount, this.paymentReference));
+    this.paymentRows.add(SupplierPayment.ofMinor(this, paymentDate, amountMinor, this.paymentReference));
   }
 
   public boolean hasPayment(LocalDate paidAt, int amount, String reference) {
+    return hasPaymentMinor(paidAt, toMinorUnits(amount, "paymentAmount"), reference);
+  }
+
+  public boolean hasPaymentMinor(LocalDate paidAt, long amountMinor, String reference) {
     String normalizedReference = normalizeReference(reference);
     if (normalizedReference.isBlank()) {
       return false;
     }
 
     LocalDate paymentDate = paidAt == null ? LocalDate.now() : paidAt;
-    String expectedPrefix = paymentDate + " - " + amount + " SEK";
+    String expectedPrefix = paymentDate + " - " + formatHistoryAmount(amountMinor) + " SEK";
 
     if (this.paymentRows.stream()
         .anyMatch(payment -> payment.getPaymentDate() != null
             && payment.getPaymentDate().equals(paymentDate)
-            && payment.getAmountMinorValue() == toMinorUnits(amount, "paymentAmount")
+            && payment.getAmountMinorValue() == amountMinor
             && normalizeReference(payment.getReference()).equals(normalizedReference))) {
       return true;
     }
@@ -393,12 +401,19 @@ public class SupplierInvoice {
     return List.copyOf(paymentRows);
   }
 
-  private String paymentHistoryLine(LocalDate paymentDate, int amount, String reference) {
-    String historyLine = paymentDate + " - " + amount + " SEK";
+  private String paymentHistoryLineMinor(LocalDate paymentDate, long amountMinor, String reference) {
+    String historyLine = paymentDate + " - " + formatHistoryAmount(amountMinor) + " SEK";
     if (reference != null && !reference.isBlank()) {
       historyLine += " - " + reference.trim();
     }
     return historyLine;
+  }
+
+  private static String formatHistoryAmount(long amountMinor) {
+    if (amountMinor % 100L == 0L) {
+      return String.valueOf(amountMinor / 100L);
+    }
+    return BigDecimal.valueOf(amountMinor, 2).toPlainString();
   }
 
   private String normalizeReference(String reference) {

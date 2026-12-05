@@ -57,16 +57,17 @@ public class OwnerTransactionController {
     if (request == null || request.date() == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction date is required.");
     }
-    if (request.amount() <= 0) {
+    long amountMinor = request.resolvedAmountMinor();
+    if (amountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Owner transaction amount must be greater than zero.");
     }
 
     accountingService.requireUnlockedAccountingDate(request.date());
     OwnerTransactionAccounts accounts = accountsFor(type);
-    OwnerTransaction transaction = ownerTransactionRepository.save(new OwnerTransaction(
+    OwnerTransaction transaction = ownerTransactionRepository.save(OwnerTransaction.ofMinor(
         type,
         request.date(),
-        request.amount(),
+        amountMinor,
         clean(request.description()).isBlank() ? defaultDescription(type) : clean(request.description()),
         clean(request.reference()),
         accounts.debitAccount(),

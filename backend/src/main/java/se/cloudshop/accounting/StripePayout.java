@@ -9,6 +9,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -21,9 +22,12 @@ public class StripePayout {
   private Long id;
 
   private LocalDate payoutDate;
-  private int grossAmount;
-  private int feeAmount;
-  private int netAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal grossAmount = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal feeAmount = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal netAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "gross_amount_minor")
   private Long grossAmountMinor;
   @Column(name = "fee_amount_minor")
@@ -40,27 +44,36 @@ public class StripePayout {
   }
 
   public StripePayout(LocalDate payoutDate, int grossAmount, int feeAmount, String reference, String voucherNumber) {
+    this(payoutDate, toMinorUnits(grossAmount), toMinorUnits(feeAmount), reference, voucherNumber, true);
+  }
+
+  private StripePayout(LocalDate payoutDate, long grossAmountMinor, long feeAmountMinor, String reference, String voucherNumber, boolean minorUnits) {
+    long computedNetMinor = Math.subtractExact(grossAmountMinor, feeAmountMinor);
     this.payoutDate = payoutDate;
-    this.grossAmount = grossAmount;
-    this.feeAmount = feeAmount;
-    this.netAmount = grossAmount - feeAmount;
-    this.grossAmountMinor = toMinorUnits(grossAmount);
-    this.feeAmountMinor = toMinorUnits(feeAmount);
-    this.netAmountMinor = toMinorUnits(this.netAmount);
+    this.grossAmountMinor = grossAmountMinor;
+    this.feeAmountMinor = feeAmountMinor;
+    this.netAmountMinor = computedNetMinor;
+    this.grossAmount = BigDecimal.valueOf(grossAmountMinor, 2);
+    this.feeAmount = BigDecimal.valueOf(feeAmountMinor, 2);
+    this.netAmount = BigDecimal.valueOf(computedNetMinor, 2);
     this.reference = reference;
     this.voucherNumber = voucherNumber;
     this.createdAt = Instant.now();
   }
 
+  public static StripePayout ofMinor(LocalDate payoutDate, long grossAmountMinor, long feeAmountMinor, String reference, String voucherNumber) {
+    return new StripePayout(payoutDate, grossAmountMinor, feeAmountMinor, reference, voucherNumber, true);
+  }
+
   @PostLoad
   private void validateMinorUnitShadow() {
-    if (grossAmountMinor != null && grossAmountMinor.longValue() != toMinorUnits(grossAmount)) {
+    if (grossAmountMinor != null && !matchesMinor(grossAmount, grossAmountMinor)) {
       throw new IllegalStateException("Stripe payout gross amount shadow does not match the ledger amount.");
     }
-    if (feeAmountMinor != null && feeAmountMinor.longValue() != toMinorUnits(feeAmount)) {
+    if (feeAmountMinor != null && !matchesMinor(feeAmount, feeAmountMinor)) {
       throw new IllegalStateException("Stripe payout fee shadow does not match the ledger amount.");
     }
-    if (netAmountMinor != null && netAmountMinor.longValue() != toMinorUnits(netAmount)) {
+    if (netAmountMinor != null && !matchesMinor(netAmount, netAmountMinor)) {
       throw new IllegalStateException("Stripe payout net amount shadow does not match the ledger amount.");
     }
     synchronizeMinorUnits();
@@ -69,9 +82,12 @@ public class StripePayout {
   @PrePersist
   @PreUpdate
   private void synchronizeMinorUnits() {
-    grossAmountMinor = toMinorUnits(grossAmount);
-    feeAmountMinor = toMinorUnits(feeAmount);
-    netAmountMinor = toMinorUnits(netAmount);
+    if (grossAmountMinor == null) grossAmountMinor = toMinorUnits(grossAmount);
+    if (feeAmountMinor == null) feeAmountMinor = toMinorUnits(feeAmount);
+    if (netAmountMinor == null) netAmountMinor = toMinorUnits(netAmount);
+    grossAmount = BigDecimal.valueOf(grossAmountMinor, 2);
+    feeAmount = BigDecimal.valueOf(feeAmountMinor, 2);
+    netAmount = BigDecimal.valueOf(netAmountMinor, 2);
   }
 
   public Long getId() {
@@ -83,15 +99,15 @@ public class StripePayout {
   }
 
   public int getGrossAmount() {
-    return grossAmount;
+    return wholeKronaTruncated(grossAmount);
   }
 
   public int getFeeAmount() {
-    return feeAmount;
+    return wholeKronaTruncated(feeAmount);
   }
 
   public int getNetAmount() {
-    return netAmount;
+    return wholeKronaTruncated(netAmount);
   }
 
   public Long getGrossAmountMinor() {
@@ -122,7 +138,19 @@ public class StripePayout {
     return createdAt;
   }
 
-  private long toMinorUnits(int amount) {
+  private static boolean matchesMinor(BigDecimal amount, long minor) {
+    return amount != null && amount.stripTrailingZeros().scale() <= 2 && amount.compareTo(BigDecimal.valueOf(minor, 2)) == 0;
+  }
+
+  private static long toMinorUnits(BigDecimal amount) {
+    return amount == null ? 0L : amount.movePointRight(2).longValueExact();
+  }
+
+  private static int wholeKronaTruncated(BigDecimal amount) {
+    return amount == null ? 0 : amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
+  }
+
+  private static long toMinorUnits(int amount) {
     try {
       return Math.multiplyExact((long) amount, 100L);
     } catch (ArithmeticException exception) {

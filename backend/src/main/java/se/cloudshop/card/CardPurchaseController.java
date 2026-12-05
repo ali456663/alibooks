@@ -63,22 +63,24 @@ public class CardPurchaseController {
     if (clean(request.merchantName()).isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Merchant name is required.");
     }
-    if (request.totalAmount() <= 0) {
+    long totalAmountMinor = request.resolvedTotalAmountMinor();
+    long vatAmountMinor = request.resolvedVatAmountMinor();
+    if (totalAmountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Total amount must be greater than zero.");
     }
-    if (request.vatAmount() < 0 || request.vatAmount() > request.totalAmount()) {
+    if (vatAmountMinor < 0L || vatAmountMinor > totalAmountMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VAT must be between zero and total amount.");
     }
 
     accountingService.requireUnlockedAccountingDate(request.purchaseDate());
-    CardPurchase purchase = cardPurchaseRepository.save(new CardPurchase(
+    CardPurchase purchase = cardPurchaseRepository.save(CardPurchase.ofMinor(
         request.purchaseDate(),
         clean(request.merchantName()),
         clean(request.cardHolder()),
         cleanCardLast4(request.cardLast4()),
         clean(request.reference()),
-        request.totalAmount(),
-        request.vatAmount(),
+        totalAmountMinor,
+        vatAmountMinor,
         defaultValue(request.category(), "5420"),
         defaultValue(request.clearingAccount(), "2890")
     ));
@@ -101,15 +103,15 @@ public class CardPurchaseController {
       return purchase;
     }
 
-    int totalAmount = wholeKrona(purchase.getTotalAmountMinor(), purchase.getTotalAmount(), "kortköpets totalbelopp");
-    int netAmount = wholeKrona(purchase.getNetAmountMinor(), purchase.getNetAmount(), "kortköpets nettobelopp");
-    int vatAmount = wholeKrona(purchase.getVatAmountMinor(), purchase.getVatAmount(), "kortköpets momsbelopp");
+    long totalAmountMinor = purchase.getTotalAmountMinor() == null ? Math.multiplyExact((long) purchase.getTotalAmount(), 100L) : purchase.getTotalAmountMinor();
+    long netAmountMinor = purchase.getNetAmountMinor() == null ? Math.multiplyExact((long) purchase.getNetAmount(), 100L) : purchase.getNetAmountMinor();
+    long vatAmountMinor = purchase.getVatAmountMinor() == null ? Math.multiplyExact((long) purchase.getVatAmount(), 100L) : purchase.getVatAmountMinor();
     accountingService.requireUnlockedAccountingDate(purchase.getPurchaseDate());
-    Expense expense = expenseRepository.save(new Expense(
+    Expense expense = expenseRepository.save(Expense.ofMinor(
         purchase.getPurchaseDate(),
         "Kortkop: " + purchase.getMerchantName(),
-        netAmount,
-        vatAmount,
+        netAmountMinor,
+        vatAmountMinor,
         purchase.getCategory(),
         defaultValue(purchase.getClearingAccount(), "2890")
     ));
@@ -117,28 +119,8 @@ public class CardPurchaseController {
     purchase.markBooked(expense.getId());
     CardPurchase savedPurchase = cardPurchaseRepository.save(purchase);
     auditService.record("card_purchase", "card_purchase", savedPurchase.getId(), "booked", savedPurchase.getReference(), "Card purchase booked as expense " + expense.getId(),
-        totalAmount, authorizationHeader);
+        Math.toIntExact(totalAmountMinor / 100L), authorizationHeader);
     return savedPurchase;
-  }
-
-  private int wholeKrona(Long amountMinor, int legacyAmount, String field) {
-    long valueMinor;
-    try {
-      valueMinor = amountMinor == null ? Math.multiplyExact((long) legacyAmount, 100L) : amountMinor;
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " ligger utanför det belopp som bokföringen kan representera.");
-    }
-    if (valueMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " innehåller ören som bokföringen inte kan representera.");
-    }
-    long wholeKrona = valueMinor / 100L;
-    if (wholeKrona < Integer.MIN_VALUE || wholeKrona > Integer.MAX_VALUE) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " ligger utanför det belopp som bokföringen kan representera.");
-    }
-    return (int) wholeKrona;
   }
 
   private String clean(String value) {

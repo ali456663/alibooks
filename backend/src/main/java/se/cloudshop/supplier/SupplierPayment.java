@@ -12,6 +12,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -32,7 +33,8 @@ public class SupplierPayment {
   @Column(name = "payment_date", nullable = false)
   private LocalDate paymentDate;
 
-  private int amount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal amount = BigDecimal.ZERO.setScale(2);
 
   @Column(name = "amount_minor")
   private Long amountMinor;
@@ -47,13 +49,21 @@ public class SupplierPayment {
   }
 
   SupplierPayment(SupplierInvoice invoice, LocalDate paymentDate, int amount, String reference) {
+    this(invoice, paymentDate, toMinorUnits(amount), reference, true);
+  }
+
+  private SupplierPayment(SupplierInvoice invoice, LocalDate paymentDate, long amountMinor, String reference, boolean minorUnits) {
     this.invoice = invoice;
     this.paymentDate = paymentDate;
-    this.amount = amount;
-    this.amountMinor = toMinorUnits(amount);
+    this.amountMinor = amountMinor;
+    this.amount = BigDecimal.valueOf(amountMinor, 2);
     this.currencyCode = invoice.getCurrencyCode();
     this.reference = reference == null ? "" : reference.trim();
     this.createdAt = Instant.now();
+  }
+
+  static SupplierPayment ofMinor(SupplierInvoice invoice, LocalDate paymentDate, long amountMinor, String reference) {
+    return new SupplierPayment(invoice, paymentDate, amountMinor, reference, true);
   }
 
   public Long getId() {
@@ -65,7 +75,7 @@ public class SupplierPayment {
   }
 
   public int getAmount() {
-    return amount;
+    return amount == null ? 0 : amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   @com.fasterxml.jackson.annotation.JsonProperty("amountMinor")
@@ -102,7 +112,10 @@ public class SupplierPayment {
   @PrePersist
   @PreUpdate
   void validateMinorUnitShadow() {
-    if (amountMinor == null || amountMinor.longValue() != toMinorUnits(amount) || !"SEK".equals(currencyCode)) {
+    if (amount == null || amountMinor == null
+        || amount.stripTrailingZeros().scale() > 2
+        || amount.compareTo(BigDecimal.valueOf(amountMinor, 2)) != 0
+        || !"SEK".equals(currencyCode)) {
       throw new IllegalStateException("Supplier payment minor units or currency do not match the payment amount.");
     }
   }

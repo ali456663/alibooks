@@ -197,10 +197,10 @@ class AccountingServiceTest {
     invoice.registerPayment(LocalDate.now(), first, "first");
     accountingService.createSupplierInvoicePaymentEntries(invoice, LocalDate.now(), total - first, "last");
     List<JournalEntry> entries = savedJournalEntries();
-    assertThat(entries.stream().filter(e -> "2641".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(vat);
-    assertThat(entries.stream().mapToLong(JournalEntry::getDebit).sum()).isEqualTo(total);
-    assertThat(entries.stream().mapToLong(JournalEntry::getCredit).sum()).isEqualTo(total);
+    assertThat(entries.stream().filter(e -> "2641".equals(e.getAccountNumber())).mapToLong(JournalEntry::getDebitMinor).sum())
+        .isEqualTo(Math.multiplyExact((long) vat, 100L));
+    assertThat(entries.stream().mapToLong(JournalEntry::getDebitMinor).sum()).isEqualTo(Math.multiplyExact((long) total, 100L));
+    assertThat(entries.stream().mapToLong(JournalEntry::getCreditMinor).sum()).isEqualTo(Math.multiplyExact((long) total, 100L));
   }
 
   private final AccountRepository accountRepository = mock(AccountRepository.class);
@@ -2949,27 +2949,42 @@ class AccountingServiceTest {
   }
 
   @Test
-  void cashMethodSupplierPaymentStopsWhenInvoiceVatShadowContainsOre() {
+  void cashMethodSupplierPaymentBooksExactOreVatFromInvoice() {
     when(settingsService.getSettings()).thenReturn(settingsWithAccountingMethod("CASH_METHOD"));
+    when(voucherNumberService.nextVoucherNumber("LB")).thenReturn("LB-ORE");
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
-    SupplierInvoice invoice = new SupplierInvoice(
+    SupplierInvoice invoice = SupplierInvoice.ofMinor(
         supplier,
         LocalDate.of(2026, 7, 22),
         LocalDate.of(2026, 8, 21),
         "Adobe Creative Cloud",
         "OCR-123",
-        1250,
-        250,
-        "5420"
+        125_050L,
+        25_010L,
+        "5420",
+        false,
+        "",
+        "",
+        ""
     );
-    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_001L);
 
-    assertThatThrownBy(() -> accountingService.createSupplierInvoicePaymentEntries(
-        invoice, LocalDate.of(2026, 8, 1), 625, "BANK-1"))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+    accountingService.createSupplierInvoicePaymentEntriesMinor(
+        invoice, LocalDate.of(2026, 8, 1), 125_050L, "BANK-1");
 
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).hasSize(3);
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("5420");
+      assertThat(entry.getDebitMinor()).isEqualTo(100_040L);
+    });
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("2641");
+      assertThat(entry.getDebitMinor()).isEqualTo(25_010L);
+    });
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.getAccountNumber()).isEqualTo("1930");
+      assertThat(entry.getCreditMinor()).isEqualTo(125_050L);
+    });
   }
 
   @Test
@@ -2996,18 +3011,18 @@ class AccountingServiceTest {
     assertThat(entries).hasSize(3);
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("5420");
-      assertThat(entry.getDebit()).isEqualTo(266);
-      assertThat(entry.getCredit()).isZero();
+      assertThat(entry.getDebitMinor()).isEqualTo(26_633L);
+      assertThat(entry.getCreditMinor()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("2641");
-      assertThat(entry.getDebit()).isEqualTo(67);
-      assertThat(entry.getCredit()).isZero();
+      assertThat(entry.getDebitMinor()).isEqualTo(6_667L);
+      assertThat(entry.getCreditMinor()).isZero();
     });
     assertThat(entries).anySatisfy(entry -> {
       assertThat(entry.getAccountNumber()).isEqualTo("1930");
-      assertThat(entry.getDebit()).isZero();
-      assertThat(entry.getCredit()).isEqualTo(333);
+      assertThat(entry.getDebitMinor()).isZero();
+      assertThat(entry.getCreditMinor()).isEqualTo(33_300L);
     });
   }
 

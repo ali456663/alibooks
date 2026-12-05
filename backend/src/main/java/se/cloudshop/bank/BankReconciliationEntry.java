@@ -14,6 +14,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ForeignKey;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import se.cloudshop.accounting.JournalEntry;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -29,7 +30,8 @@ public class BankReconciliationEntry {
   private LocalDate bankDate;
   private String description;
   private String reference;
-  private int amount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal amount = BigDecimal.ZERO.setScale(2);
   @Column(name = "amount_minor")
   private Long amountMinor;
   @Column(name = "currency_code", nullable = false, length = 3)
@@ -73,8 +75,8 @@ public class BankReconciliationEntry {
     this.bankDate = request.date();
     this.description = clean(request.description());
     this.reference = clean(request.reference());
-    this.amount = request.amount();
-    this.amountMinor = toMinorUnits(this.amount);
+    this.amountMinor = request.resolvedAmountMinor();
+    this.amount = BigDecimal.valueOf(this.amountMinor, 2);
     this.entryType = clean(request.type());
     this.status = clean(request.status()).isBlank() ? "booked" : clean(request.status());
     this.matchLabel = clean(request.matchLabel());
@@ -106,7 +108,7 @@ public class BankReconciliationEntry {
   }
 
   public int getAmount() {
-    return amount;
+    return amount == null ? 0 : amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public Long getAmountMinor() {
@@ -142,28 +144,29 @@ public class BankReconciliationEntry {
     return bookedAt;
   }
 
-  /** Existing whole-krona values remain authoritative during the staged migration. */
   @PostLoad
   void synchronizeMinorUnitShadowFromLegacy() {
-    synchronizeMinorUnits();
+    if (amountMinor == null) {
+      amountMinor = toMinorUnits(amount);
+    }
+    amount = BigDecimal.valueOf(amountMinor, 2);
   }
 
   @PrePersist
   @PreUpdate
   void synchronizeMinorUnits() {
-    amountMinor = toMinorUnits(amount);
+    if (amountMinor == null) {
+      amountMinor = toMinorUnits(amount);
+    }
+    amount = BigDecimal.valueOf(amountMinor, 2);
   }
 
   private String clean(String value) {
     return value == null ? "" : value.trim();
   }
 
-  private long toMinorUnits(int amount) {
-    try {
-      return Math.multiplyExact((long) amount, 100L);
-    } catch (ArithmeticException exception) {
-      throw new IllegalArgumentException("Bank amount is outside the supported minor-unit range.", exception);
-    }
+  private static long toMinorUnits(BigDecimal amount) {
+    return amount == null ? 0L : amount.movePointRight(2).longValueExact();
   }
 
   private long signedMinorMovement(JournalEntry entry) {

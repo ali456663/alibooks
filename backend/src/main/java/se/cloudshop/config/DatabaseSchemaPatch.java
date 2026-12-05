@@ -606,5 +606,19 @@ public class DatabaseSchemaPatch implements CommandLineRunner {
     jdbcTemplate.execute("ALTER TABLE customer_orders ALTER COLUMN refunded_amount TYPE numeric(19, 2) USING refunded_amount::numeric(19, 2)");
     jdbcTemplate.execute("ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2)");
     jdbcTemplate.execute("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('orders-products-minor-v2', 'whole-sek-orders-products', 'ore-numeric-orders-products') ON CONFLICT (migration_key) DO NOTHING");
+    jdbcTemplate.execute("ALTER TABLE supplier_invoice_payments ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE card_purchases ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE card_purchases ALTER COLUMN vat_amount TYPE numeric(19, 2) USING vat_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE card_purchases ALTER COLUMN total_amount TYPE numeric(19, 2) USING total_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE stripe_payouts ALTER COLUMN gross_amount TYPE numeric(19, 2) USING gross_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE stripe_payouts ALTER COLUMN fee_amount TYPE numeric(19, 2) USING fee_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE stripe_payouts ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE bank_reconciliation_entries ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE vat_filings ALTER COLUMN output_vat TYPE numeric(19, 2) USING output_vat::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE vat_filings ALTER COLUMN input_vat TYPE numeric(19, 2) USING input_vat::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE vat_filings ALTER COLUMN vat_to_pay TYPE numeric(19, 2) USING vat_to_pay::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE owner_transactions ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2)");
+    jdbcTemplate.execute("ALTER TABLE audit_events ALTER COLUMN amount TYPE numeric(19, 2) USING amount::numeric(19, 2)");
+    jdbcTemplate.execute("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('remaining-money-tables-minor-v2', 'whole-sek-remaining-tables', 'ore-numeric-remaining-tables') ON CONFLICT (migration_key) DO NOTHING");
   }
 }

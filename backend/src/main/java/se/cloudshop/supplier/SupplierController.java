@@ -202,19 +202,20 @@ public class SupplierController {
       // booked on the payment date. A closed invoice period must not prevent
       // a valid payment in a later open period.
       accountingService.requireUnlockedAccountingDate(paymentDate);
-      int paidAmount = request.paidAmount() == null ? invoice.getRemainingAmount() : request.paidAmount();
-      if (paidAmount <= 0) {
+      Long requestedPaidMinor = request.resolvedPaidAmountMinor();
+      long paidAmountMinor = requestedPaidMinor == null ? invoice.getRemainingAmountMinor() : requestedPaidMinor;
+      if (paidAmountMinor <= 0L) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount must be greater than zero.");
       }
-      if (paidAmount > invoice.getRemainingAmount()) {
+      if (paidAmountMinor > invoice.getRemainingAmountMinor()) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount cannot be greater than remaining amount.");
       }
-      if (invoice.hasPayment(paymentDate, paidAmount, paymentReference)) {
+      if (invoice.hasPaymentMinor(paymentDate, paidAmountMinor, paymentReference)) {
         throw new ResponseStatusException(HttpStatus.CONFLICT, "This supplier payment is already registered on the invoice.");
       }
       accountingService.createSupplierInvoiceEntries(invoice);
-      accountingService.createSupplierInvoicePaymentEntries(invoice, paymentDate, paidAmount, paymentReference);
-      invoice.registerPayment(paymentDate, paidAmount, paymentReference);
+      accountingService.createSupplierInvoicePaymentEntriesMinor(invoice, paymentDate, paidAmountMinor, paymentReference);
+      invoice.registerPaymentMinor(paymentDate, paidAmountMinor, paymentReference);
     } else {
       // Non-payment status changes affect the invoice lifecycle on its invoice date.
       accountingService.requireUnlockedAccountingDate(invoice.getInvoiceDate());
@@ -233,7 +234,7 @@ public class SupplierController {
           "This supplier payment is already registered on the invoice.", exception);
     }
     auditService.record("supplier_invoice", "supplier_invoice", savedInvoice.getId(), "status_updated", status, "Supplier invoice status updated",
-        accountingWholeKrona(savedInvoice.getTotalAmountMinor(), savedInvoice.getTotalAmount(), "leverantörsfakturans totalbelopp"), authorizationHeader);
+        savedInvoice.getTotalAmount(), authorizationHeader);
     return savedInvoice;
   }
 
@@ -244,7 +245,8 @@ public class SupplierController {
     if ("cancelled".equals(invoice.getStatus())) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Cancelled supplier invoices cannot be reactivated or paid.");
     }
-    if ("booked".equals(nextStatus) && accountingWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "leverantörsfakturans betalda belopp") > 0) {
+    long paidMinor = invoice.getPaidAmountMinor() == null ? Math.multiplyExact((long) invoice.getPaidAmount(), 100L) : invoice.getPaidAmountMinor();
+    if ("booked".equals(nextStatus) && paidMinor > 0L) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Supplier invoice has payments. Keep its payment status.");
     }
     if ("paid".equals(nextStatus) || "booked".equals(nextStatus)) {

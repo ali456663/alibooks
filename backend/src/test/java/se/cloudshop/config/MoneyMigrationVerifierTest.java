@@ -379,28 +379,25 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void blocksHistoricalFractionalSupplierPaymentDespiteExactCentShadow() {
+  void allowsFractionalSupplierPaymentWhenItsCentShadowMatches() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'customer-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
-    when(jdbcTemplate.queryForObject(contains("FROM supplier_invoice_payments WHERE amount IS NOT NULL "
-        + "AND CAST(amount AS numeric) <> TRUNC(CAST(amount AS numeric))"), eq(Long.class)))
-        .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("JOIN pg_trigger"), eq(Long.class))).thenReturn(32L);
     when(jdbcTemplate.queryForObject(contains("FROM currencies"), eq(Integer.class))).thenReturn(2);
+    when(jdbcTemplate.queryForList(contains("FROM money_migration_runs"), eq(26L), eq("core-minor-v2-verified")))
+        .thenReturn(List.of());
 
     MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("supplier_invoice_payments.amount");
-    assertThat(verifier.status()).containsEntry("state", "blocked");
-    verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM supplier_invoice_payments")
-            && sql.contains("TRUNC(CAST(amount AS numeric))")),
-        any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
+    verifier.run();
+
+    assertThat(verifier.status()).containsEntry("verified", true);
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM supplier_invoice_payments WHERE amount IS NOT NULL "
+        + "AND CAST(amount AS numeric) <> TRUNC(CAST(amount AS numeric))"), eq(Long.class));
   }
 
   @Test
@@ -426,28 +423,25 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void blocksFractionalCardPurchaseTotalEvenWhenItsCentShadowMatches() {
+  void allowsFractionalCardPurchaseTotalWhenItsCentShadowMatches() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
-    when(jdbcTemplate.queryForObject(contains("FROM card_purchases WHERE total_amount IS NOT NULL "
-        + "AND CAST(total_amount AS numeric) <> TRUNC(CAST(total_amount AS numeric))"), eq(Long.class)))
-        .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'customer-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("JOIN pg_trigger"), eq(Long.class))).thenReturn(32L);
     when(jdbcTemplate.queryForObject(contains("FROM currencies"), eq(Integer.class))).thenReturn(2);
+    when(jdbcTemplate.queryForList(contains("FROM money_migration_runs"), eq(26L), eq("core-minor-v2-verified")))
+        .thenReturn(List.of());
 
     MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
 
-    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("card_purchases.total_amount");
-    assertThat(verifier.status()).containsEntry("state", "blocked");
-    verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM card_purchases")
-            && sql.contains("TRUNC(CAST(total_amount AS numeric))")),
-        any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
+    verifier.run();
+
+    assertThat(verifier.status()).containsEntry("verified", true);
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM card_purchases WHERE total_amount IS NOT NULL "
+        + "AND CAST(total_amount AS numeric) <> TRUNC(CAST(total_amount AS numeric))"), eq(Long.class));
   }
 
   @Test

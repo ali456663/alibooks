@@ -6,6 +6,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Column;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -22,9 +23,12 @@ public class CardPurchase {
   private String cardHolder;
   private String cardLast4;
   private String reference;
-  private int netAmount;
-  private int vatAmount;
-  private int totalAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal netAmount = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal vatAmount = BigDecimal.ZERO.setScale(2);
+  @Column(precision = 19, scale = 2)
+  private BigDecimal totalAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "net_amount_minor")
   private Long netAmountMinor;
   @Column(name = "vat_amount_minor")
@@ -54,22 +58,74 @@ public class CardPurchase {
       String category,
       String clearingAccount
   ) {
+    this(
+        purchaseDate,
+        merchantName,
+        cardHolder,
+        cardLast4,
+        reference,
+        toMinorUnits(totalAmount),
+        toMinorUnits(vatAmount),
+        category,
+        clearingAccount,
+        true
+    );
+  }
+
+  private CardPurchase(
+      LocalDate purchaseDate,
+      String merchantName,
+      String cardHolder,
+      String cardLast4,
+      String reference,
+      long totalAmountMinor,
+      long vatAmountMinor,
+      String category,
+      String clearingAccount,
+      boolean minorUnits
+  ) {
+    long computedNetMinor = Math.max(Math.subtractExact(totalAmountMinor, vatAmountMinor), 0L);
     this.purchaseDate = purchaseDate;
     this.merchantName = merchantName;
     this.cardHolder = cardHolder;
     this.cardLast4 = cardLast4;
     this.reference = reference;
-    this.totalAmount = totalAmount;
-    this.vatAmount = vatAmount;
-    this.netAmount = Math.max(totalAmount - vatAmount, 0);
-    this.totalAmountMinor = toMinorUnits(totalAmount);
-    this.vatAmountMinor = toMinorUnits(vatAmount);
-    this.netAmountMinor = toMinorUnits(this.netAmount);
+    this.totalAmountMinor = totalAmountMinor;
+    this.vatAmountMinor = vatAmountMinor;
+    this.netAmountMinor = computedNetMinor;
+    this.totalAmount = BigDecimal.valueOf(totalAmountMinor, 2);
+    this.vatAmount = BigDecimal.valueOf(vatAmountMinor, 2);
+    this.netAmount = BigDecimal.valueOf(computedNetMinor, 2);
     this.category = category;
     this.clearingAccount = clearingAccount;
     this.status = "review";
     this.createdAt = Instant.now();
     this.updatedAt = this.createdAt;
+  }
+
+  public static CardPurchase ofMinor(
+      LocalDate purchaseDate,
+      String merchantName,
+      String cardHolder,
+      String cardLast4,
+      String reference,
+      long totalAmountMinor,
+      long vatAmountMinor,
+      String category,
+      String clearingAccount
+  ) {
+    return new CardPurchase(
+        purchaseDate,
+        merchantName,
+        cardHolder,
+        cardLast4,
+        reference,
+        totalAmountMinor,
+        vatAmountMinor,
+        category,
+        clearingAccount,
+        true
+    );
   }
 
   public Long getId() {
@@ -97,15 +153,15 @@ public class CardPurchase {
   }
 
   public int getNetAmount() {
-    return netAmount;
+    return wholeKronaTruncated(netAmount);
   }
 
   public int getVatAmount() {
-    return vatAmount;
+    return wholeKronaTruncated(vatAmount);
   }
 
   public int getTotalAmount() {
-    return totalAmount;
+    return wholeKronaTruncated(totalAmount);
   }
 
   public Long getNetAmountMinor() {
@@ -154,7 +210,11 @@ public class CardPurchase {
     this.updatedAt = Instant.now();
   }
 
-  private long toMinorUnits(int amount) {
+  private static int wholeKronaTruncated(BigDecimal amount) {
+    return amount == null ? 0 : amount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
+  }
+
+  private static long toMinorUnits(int amount) {
     try {
       return Math.multiplyExact((long) amount, 100L);
     } catch (ArithmeticException exception) {
