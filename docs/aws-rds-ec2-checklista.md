@@ -1,6 +1,7 @@
 # AWS RDS + EC2 Checklista
 
 Den har checklistan ar for den forsta publika AliBooks-demon.
+For riktig bokforingsdata, anvand [driftmiljo-aws.md](driftmiljo-aws.md) i stallet.
 
 Målet:
 

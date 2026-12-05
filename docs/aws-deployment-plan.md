@@ -32,6 +32,11 @@ Create these resources:
 
 For the practical click-by-click checklist, see [aws-rds-ec2-checklista.md](aws-rds-ec2-checklista.md).
 
+For real bookkeeping data use the infrastructure-as-code setup in
+[driftmiljo-aws.md](driftmiljo-aws.md) (`infra/aws/alibooks-prod.yaml`): private
+encrypted RDS, SSM instead of SSH, 35 day point-in-time restore and an 8 year
+archive for the BFL retention period.
+
 ## EC2
 
 Recommended simple setup:
