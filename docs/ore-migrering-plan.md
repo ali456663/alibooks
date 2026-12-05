@@ -21,7 +21,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1b | Momsrapport och momsavstamning i frontend via `/v2/vat-report`; grundbok och huvudbok visas fran `/v2/...`. | Klart pa branch `feat/ore-steg1-rapporter`. |
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1-rapporter`. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart i kod pa branch `feat/ore-steg1-rapporter` (PostgreSQL restore-drill kor i Steg 5). |
-| 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Varje flode bokfor oren exakt; `WholeKronaMath.exactRatio` behovs inte langre. |
+| 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Karnfloden (fakturor, kreditfakturor, kostnader, leverantorsfakturor, Stripe-forsaljning, rattelser, momsavrakning med 3740, arsbokslut) bokfor oren exakt via `JournalEntry.ofMinor(...)`. |
 | 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | API-kontrakt i oren for alla skrivvagar. |
 | 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | `readyForAuthoritativeCutover=true` och go-live-beslutet uppdaterat. |
 
@@ -86,3 +86,16 @@ stoppa de rapporter som annu raknar i hela kronor.
   `journal_entries.debit` och `journal_entries.credit`, medan ovriga tabeller
   fortsatt kraver hela kronor tills steg 3-4 och `API_MINOR_UNIT_AUTHORITATIVE`
   ar fortsatt `false`.
+
+## Steg 3: vad som andrats
+
+- `AccountingService` bokfor nu exakta `long` oren via `JournalEntry.ofMinor(...)`
+  for kundfakturor, kreditfakturor, kostnader, leverantorsfakturor,
+  Stripe-hemsideforsaljning (utan `WholeKronaMath.exactRatio`), korrigeringar,
+  arsbokslut och momsavrakning.
+- Momsavrakningen nollar exakt oresbelopp pa 2611/2621/2631/2641, bokar avrundad
+  helkrona pa 2650/1650 for Skatteverkets momsdeklaration och bokar exakt
+  oresutjamning pa konto `3740` (`AccountSeeder` seedar nu 3740 om det saknas).
+- Nya enhetstester i `AccountingServiceTest` verifierar exakt oreshantering for
+  Stripe (`1001 SEK` -> `800,80` + `200,20`), rattelseverifikat, arsbokslut och
+  momsavrakning med `3740`.

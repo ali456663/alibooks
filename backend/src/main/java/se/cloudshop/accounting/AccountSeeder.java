@@ -28,6 +28,7 @@ public class AccountSeeder implements CommandLineRunner {
     upsert("2631", "Utgaende moms 6 procent", "BOTH");
     upsert("2641", "Ingaende moms", "BOTH");
     upsert("2650", "Redovisningskonto for moms", "BOTH");
+    upsert("3740", "Ores- och kronutjamning", "BOTH");
     upsert("3041", "Forsaljning tjanster 25 procent", "BOTH");
     upsert("3042", "Forsaljning tjanster 12 procent", "BOTH");
     upsert("3043", "Forsaljning tjanster 6 procent", "BOTH");

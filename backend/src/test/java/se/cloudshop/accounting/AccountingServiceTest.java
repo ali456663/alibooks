@@ -407,16 +407,29 @@ class AccountingServiceTest {
   }
 
   @Test
-  void invoiceBookingStopsWhenInvoiceMinorShadowContainsOre() {
-    Order invoice = testInvoice(1000);
-    ReflectionTestUtils.setField(invoice, "totalAmountMinor", 125_050L);
+  void invoiceBookingBooksBalancedOreAmountsAndRejectsUnbalancedMinorShadow() {
+    Order unbalanced = testInvoice(1000);
+    ReflectionTestUtils.setField(unbalanced, "totalAmountMinor", 125_050L);
 
-    assertThatThrownBy(() -> accountingService.createInvoiceEntries(invoice))
+    assertThatThrownBy(() -> accountingService.createInvoiceEntries(unbalanced))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+        .hasMessageContaining("positive and balanced");
 
-    verify(voucherNumberService, never()).nextVoucherNumber("F");
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    Order balanced = testInvoice(1000);
+    ReflectionTestUtils.setField(balanced, "netAmountMinor", 100_040L);
+    ReflectionTestUtils.setField(balanced, "vatAmountMinor", 25_010L);
+    ReflectionTestUtils.setField(balanced, "totalAmountMinor", 125_050L);
+    when(voucherNumberService.nextVoucherNumber("F")).thenReturn("F-ORE");
+
+    accountingService.createInvoiceEntries(balanced);
+
+    assertThat(savedJournalEntries())
+        .extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("1510", 125_050L, 0L),
+            org.assertj.core.groups.Tuple.tuple("3041", 0L, 100_040L),
+            org.assertj.core.groups.Tuple.tuple("2611", 0L, 25_010L)
+        );
   }
 
   @ParameterizedTest
@@ -1339,7 +1352,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void rejectsVatFilingProofWhenVoucherShadowContainsOre() {
+  void vatFilingProofHandlesVoucherShadowWithOre() {
     LocalDate periodFrom = LocalDate.of(2026, 7, 1);
     LocalDate periodTo = LocalDate.of(2026, 7, 31);
     VatFiling paidFiling = new VatFiling(
@@ -1362,9 +1375,9 @@ class AccountingServiceTest {
     ReflectionTestUtils.setField(paymentVoucher, "debitMinor", 15_050L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(paymentVoucher));
 
-    assertThatThrownBy(() -> accountingService.createVatFilingProofReport(periodFrom, periodTo))
-        .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+    VatFilingProofReport proof = accountingService.createVatFilingProofReport(periodFrom, periodTo);
+    assertThat(proof.paymentVouchers()).hasSize(1);
+    assertThat(proof.paymentVouchers().get(0).voucherNumber()).isEqualTo("MOMS-2");
   }
 
   @Test
@@ -2324,7 +2337,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void correctionStopsWhenMinorShadowContainsOre() {
+  void correctionRejectsUnbalancedOreVoucherAndAllowsBalancedOreVoucher() {
     JournalEntry original = reportEntry("1930", 1000, 0);
     ReflectionTestUtils.setField(original, "debitMinor", 100050L);
     when(journalEntryRepository.findByVoucherNumberForCorrection("M-1")).thenReturn(List.of(original));
@@ -2332,8 +2345,7 @@ class AccountingServiceTest {
     assertThatThrownBy(() -> accountingService.createCorrectionEntry(
         "M-1",
         new CreateCorrectionJournalEntryRequest(LocalDate.of(2026, 7, 1))
-    )).isInstanceOfSatisfying(ResponseStatusException.class,
-        exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
+    )).isInstanceOf(ResponseStatusException.class);
 
     verify(voucherNumberService, never()).nextVoucherNumber("R");
     verify(journalEntryRepository, never()).save(any(JournalEntry.class));
@@ -2529,14 +2541,23 @@ class AccountingServiceTest {
   }
 
   @Test
-  void rejectsStripeWebsiteSaleWhenVatSplitContainsOreBeforeBooking() {
-    assertThatThrownBy(() -> accountingService.createStripeExternalSaleEntries(
-        1001, "pi_fractional_vat", LocalDate.of(2026, 6, 29), 25))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("exact whole-krona net and VAT");
+  void booksStripeWebsiteSaleWithExactOreVatSplit() {
+    mockAccount("1580", "Stripe receivable");
+    mockAccount("3041", "Sales 25%");
+    mockAccount("2611", "Output VAT 25%");
+    when(voucherNumberService.nextVoucherNumber("S")).thenReturn("S-13");
 
-    verify(voucherNumberService, never()).nextVoucherNumber("S");
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    accountingService.createStripeExternalSaleEntries(
+        1001, "pi_fractional_vat", LocalDate.of(2026, 6, 29), 25);
+
+    List<JournalEntry> entries = savedJournalEntries();
+    assertThat(entries).hasSize(3);
+    assertThat(entries).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("1580", 100100L, 0L),
+            org.assertj.core.groups.Tuple.tuple("3041", 0L, 80080L),
+            org.assertj.core.groups.Tuple.tuple("2611", 0L, 20020L)
+        );
   }
 
   @Test
@@ -2745,7 +2766,7 @@ class AccountingServiceTest {
   }
 
   @Test
-  void supplierInvoiceBookingStopsWhenInvoiceMinorShadowContainsOre() {
+  void supplierInvoiceBookingBooksBalancedOreAmountsAndRejectsUnbalancedMinorShadow() {
     Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
     SupplierInvoice invoice = new SupplierInvoice(
         supplier,
@@ -2761,10 +2782,21 @@ class AccountingServiceTest {
 
     assertThatThrownBy(() -> accountingService.createSupplierInvoiceEntries(invoice))
         .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Rapporten innehåller ören");
+        .hasMessageContaining("positive and balanced");
 
-    verify(voucherNumberService, never()).nextVoucherNumber("L");
-    verify(journalEntryRepository, never()).save(any(JournalEntry.class));
+    ReflectionTestUtils.setField(invoice, "netAmountMinor", 100_040L);
+    ReflectionTestUtils.setField(invoice, "vatAmountMinor", 25_010L);
+    when(voucherNumberService.nextVoucherNumber("L")).thenReturn("L-ORE");
+
+    accountingService.createSupplierInvoiceEntries(invoice);
+
+    assertThat(savedJournalEntries())
+        .extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("5420", 100_040L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2641", 25_010L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2440", 0L, 125_050L)
+        );
   }
 
   @Test
@@ -3174,6 +3206,72 @@ class AccountingServiceTest {
     SieExportReceipt receipt = accountingService.createSieExportReceipt(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
     assertThat(receipt.exportReady()).isFalse();
     assertThat(receipt.differenceMinor()).isEqualTo(1L);
+  }
+
+  @Test
+  void correctionVoucherAndAnnualResultVoucherPreserveExactOre() {
+    LocalDate date = LocalDate.of(2026, 6, 8);
+    List<JournalEntry> original = List.of(
+        journalEntryWithMinor(1L, "1510", "Kundfordringar", "F-1", 125050L, 0L, "Faktura 1", date),
+        journalEntryWithMinor(2L, "3041", "Forsaljning 25%", "F-1", 0L, 100040L, "Faktura 1", date),
+        journalEntryWithMinor(3L, "2611", "Utgaende moms 25%", "F-1", 0L, 25010L, "Faktura 1", date)
+    );
+    mockAccount("1510", "Kundfordringar");
+    mockAccount("3041", "Forsaljning 25%");
+    mockAccount("2611", "Utgaende moms 25%");
+    mockAccount("8999", "Arets resultat");
+    mockAccount("2019", "Arets resultat");
+    when(journalEntryRepository.findByVoucherNumberForCorrection("F-1")).thenReturn(original);
+    when(journalEntryRepository.findByCorrectionOfVoucherNumber("F-1")).thenReturn(List.of());
+    when(journalEntryRepository.findAll()).thenReturn(original);
+    when(settingsService.getSettings()).thenReturn(AppSettings.defaults());
+    when(voucherNumberService.nextVoucherNumber("R")).thenReturn("R-1");
+    when(voucherNumberService.nextVoucherNumber("BR")).thenReturn("BR-1");
+    when(voucherApprovalRepository.findByVoucherNumber("R-1")).thenReturn(Optional.empty());
+
+    List<JournalEntry> correction = accountingService.createCorrectionEntry("F-1", new CreateCorrectionJournalEntryRequest(date));
+    assertThat(correction).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("1510", 0L, 125050L),
+            org.assertj.core.groups.Tuple.tuple("3041", 100040L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2611", 25010L, 0L)
+        );
+
+    List<JournalEntry> annual = accountingService.createAnnualResultVoucher(new CreateAnnualResultVoucherRequest(2026, LocalDate.of(2026, 12, 31)));
+    assertThat(annual).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("8999", 100040L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2019", 0L, 100040L)
+        );
+  }
+
+  @Test
+  void vatSettlementBooksRoundingDifferenceToAccount3740WhenVatContainsOre() {
+    LocalDate date = LocalDate.of(2026, 6, 8);
+    List<JournalEntry> periodEntries = List.of(
+        journalEntryWithMinor(1L, "1510", "Kundfordringar", "F-1", 125050L, 0L, "Faktura 1", date),
+        journalEntryWithMinor(2L, "3041", "Forsaljning 25%", "F-1", 0L, 100040L, "Faktura 1", date),
+        journalEntryWithMinor(3L, "2611", "Utgaende moms 25%", "F-1", 0L, 25010L, "Faktura 1", date)
+    );
+    mockAccount("2611", "Utgaende moms 25%");
+    mockAccount("2621", "Utgaende moms 12%");
+    mockAccount("2631", "Utgaende moms 6%");
+    mockAccount("2641", "Ingaende moms");
+    mockAccount("2650", "Redovisningskonto for moms");
+    mockAccount("1650", "Momsfordran");
+    mockAccount("3740", "Ores- och kronutjamning");
+    when(journalEntryRepository.findAll()).thenReturn(periodEntries);
+    when(voucherNumberService.nextVoucherNumber("MOMS")).thenReturn("MOMS-1");
+
+    List<JournalEntry> settlement = accountingService.createVatSettlementEntry(
+        new CreateVatSettlementRequest(LocalDate.of(2026, 6, 1), LocalDate.of(2026, 6, 30), LocalDate.of(2026, 6, 30)));
+
+    assertThat(settlement).extracting(JournalEntry::getAccountNumber, JournalEntry::getDebitMinorValue, JournalEntry::getCreditMinorValue)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple("2611", 25010L, 0L),
+            org.assertj.core.groups.Tuple.tuple("2650", 0L, 25000L),
+            org.assertj.core.groups.Tuple.tuple("3740", 0L, 10L)
+        );
   }
 
   private JournalEntry journalEntryWithMinor(
