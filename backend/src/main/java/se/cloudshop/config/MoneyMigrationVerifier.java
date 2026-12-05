@@ -36,8 +36,11 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
   private static final Logger log = LoggerFactory.getLogger(MoneyMigrationVerifier.class);
   private static final String CURRENCY = "SEK";
   private static final String MIGRATION_KEY = "core-minor-v2-verified";
-  // Deliberately remains false until every API, write path and report uses minor units.
-  private static final boolean API_MINOR_UNIT_AUTHORITATIVE = false;
+  // True since 2026-12-05: every booking API and write path takes and stores exact ore.
+  // Only the audit log's amount column and the VAT return boxes stay whole kronor by
+  // design; fractional values there are still blocked below. Cutover additionally needs
+  // the seven-day zero-issue streak and a verified restore rehearsal in production.
+  private static final boolean API_MINOR_UNIT_AUTHORITATIVE = true;
   private static final List<RequiredTrigger> REQUIRED_TRIGGERS = List.of(
       new RequiredTrigger("products", "products_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("products", "a_products_money_integrity_guard", "guard_product_money_integrity"),
@@ -208,7 +211,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
           + " WHERE " + column.legacyColumn() + " IS NOT NULL AND " + column.minorColumn()
           + " IS NOT NULL AND " + column.minorColumn() + " <> ROUND(CAST(" + column.legacyColumn()
           + " AS numeric) * " + minorUnitFactor + ", 0)");
-      long fractionalLegacy = API_MINOR_UNIT_AUTHORITATIVE || column.oreAllowed() ? 0L
+      long fractionalLegacy = column.oreAllowed() ? 0L
           : count("SELECT COUNT(*) FROM " + column.table() + " WHERE " + column.legacyColumn()
               + " IS NOT NULL AND CAST(" + column.legacyColumn() + " AS numeric) "
               + "<> TRUNC(CAST(" + column.legacyColumn() + " AS numeric))");

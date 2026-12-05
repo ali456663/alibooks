@@ -141,7 +141,7 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void cannotDeclareApiAuthoritativeFromConfigurationAlone() {
+  void cutoverIsEligibleOnlyWithSevenCleanDaysRestoreAndOreApi() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(
         contains("money_migration_runs WHERE migration_key"),
@@ -179,10 +179,10 @@ class MoneyMigrationVerifierTest {
     assertThat(verifier.status())
         .containsEntry("zeroIssueFullCheckStreak", 7)
         .containsEntry("verifiedBackupRestore", true)
-        .containsEntry("apiMinorUnitAuthoritative", false)
-        .containsEntry("cutoverEligible", false)
-        .containsEntry("readyForAuthoritativeCutover", false)
-        .containsEntry("cutoverBlockers", List.of("API and booking flows are not yet minor-unit authoritative"));
+        .containsEntry("apiMinorUnitAuthoritative", true)
+        .containsEntry("cutoverEligible", true)
+        .containsEntry("readyForAuthoritativeCutover", true)
+        .containsEntry("cutoverBlockers", List.of());
   }
 
   @Test

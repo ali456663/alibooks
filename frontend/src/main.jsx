@@ -20562,7 +20562,10 @@ function App() {
   const maintenanceTestDataResetEnabled = Boolean(systemStatus?.maintenance?.testDataResetEnabled);
   const maintenanceBankResetEnabled = Boolean(systemStatus?.maintenance?.bankReconciliationResetEnabled);
   const maintenanceSafeForProduction = Boolean(systemStatus?.maintenance?.safeForProduction);
-  const minorUnitSupport = systemStatus?.moneyModel?.supportsMinorUnits === true;
+  // Precision is OK for real data only when the code books ore AND the production
+  // cutover evidence (seven clean days, verified restore) is in place.
+  const minorUnitSupport = systemStatus?.moneyModel?.supportsMinorUnits === true
+    && systemStatus?.moneyModel?.productionBookkeepingReady === true;
   const moneyMigration = systemStatus?.moneyModel?.migration || {};
   const moneyMigrationCheckStreak = Number(moneyMigration?.zeroIssueFullCheckStreak || 0);
   const moneyMigrationRequiredChecks = Number(moneyMigration?.requiredZeroIssueFullChecks || 7);
@@ -20578,8 +20581,8 @@ function App() {
       detail: minorUnitSupport
         ? (language === "sv" ? "Systemstatus bekraftar stod for kronor och oren." : "System status confirms support for major and minor currency units.")
         : (language === "sv"
-          ? `Belopp lagras i hela kronor. Kontrollkorningar: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "saknas"}, API: ${moneyMigrationApiAuthoritative ? "oren" : "legacy"}.`
-          : `Amounts are stored as whole kronor. Full checks: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "missing"}, API: ${moneyMigrationApiAuthoritative ? "minor units" : "legacy"}.`),
+          ? `Orestod ar inte verifierat i produktion. Kontrollkorningar: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "saknas"}, API: ${moneyMigrationApiAuthoritative ? "oren" : "legacy"}.`
+          : `Minor-unit support is not verified in production. Full checks: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "missing"}, API: ${moneyMigrationApiAuthoritative ? "minor units" : "legacy"}.`),
       recommendation: language === "sv"
         ? "Anvand inte AliBooks som enda system for skarp bokforing forran ore-stod och migrering ar verifierade."
         : "Do not use AliBooks as the sole live bookkeeping system until minor-unit support and migration are verified."
@@ -21705,7 +21708,7 @@ function App() {
       title: language === "sv" ? "Kronor och oren bevaras" : "Krona and minor units are preserved",
       detail: minorUnitSupport
         ? (language === "sv" ? "Backendens pengamodell bekraftar stod for kronor och oren genom hela bokforingsflodet." : "The backend money model confirms support for kronor and minor units throughout bookkeeping.")
-        : (language === "sv" ? "Orestod ar inte fardigt. Anvand inte AliBooks for riktiga bokforingsposter forran hela migreringen och avstamningen ar verifierad." : "Minor-unit support is not complete. Do not use AliBooks for real bookkeeping entries until the full migration and reconciliation are verified."),
+        : (language === "sv" ? "Koden bokfor exakta oren, men migreringen ar inte verifierad i produktion (sju felfria dygn och en restore-repetition). Anvand inte AliBooks for riktiga bokforingsposter forran det ar klart." : "The code books exact minor units, but the migration is not verified in production (seven clean days and a restore rehearsal). Do not use AliBooks for real bookkeeping entries until that is done."),
       actionLabel: t.security,
       action: () => setActiveView("security")
     },
@@ -24622,7 +24625,7 @@ function App() {
       count: minorUnitSupport ? "OK" : "STOPP",
       detail: minorUnitSupport
         ? (language === "sv" ? "Kronor och oren bevaras genom hela bokforingsflodet." : "Major and minor units are preserved through the bookkeeping flow.")
-        : (language === "sv" ? "Nuvarande modell bevarar inte oren genom hela bokforingsflodet." : "The current model does not preserve minor units through the full bookkeeping flow."),
+        : (language === "sv" ? "Koden bevarar oren genom hela bokforingsflodet; produktionsbeviset (sju felfria dygn och restore) saknas annu." : "The code preserves minor units through the bookkeeping flow; the production evidence (seven clean days and restore) is still missing."),
       recommendation: language === "sv"
         ? "Anvand endast isolerad testdata tills beloppsmigrering och historisk avstamning ar verifierade."
         : "Use isolated test data only until amount migration and historical reconciliation are verified.",

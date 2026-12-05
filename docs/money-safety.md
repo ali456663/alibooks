@@ -71,11 +71,13 @@ Backendstatus visar dessutom cutover-bevisen som en separat fail-closed grind:
 antal sammanhangande UTC-dygn med felfria helkontroller av sju, om en verifierad backup/restore
 repetition finns och om API-/bokforingsfloden ar minor-unit-auktoritativa. Dessa
 tre signaler maste alla vara uppfyllda innan `readyForAuthoritativeCutover` kan
-bli sant. API-auktoritet kan inte aktiveras med en miljo-flagga. Koden rapporterar
-fortsatt `apiMinorUnitAuthoritative=false` tills samtliga skrivvagar,
-API-kontrakt, rapporter, importer, betalningar, moms och exporter faktiskt har
-migrerats och tester bevisar det. En gron skuggkontroll kan inte ensam marka
-cutover som klar.
+bli sant. API-auktoritet kan inte aktiveras med en miljo-flagga. Sedan
+2026-12-05 rapporterar koden `apiMinorUnitAuthoritative=true`: samtliga
+skrivvagar, API-kontrakt, rapporter, importer, betalningar, moms och exporter
+ar migrerade och tester bevisar det (se [oremigreringen](ore-migrering-plan.md)).
+Det ar en konstant i koden, inte en installning. En gron skuggkontroll kan inte
+ensam marka cutover som klar; sju felfria dygn och en verifierad restore i
+produktion kravs fortfarande.
 
 Varje kontrollkorning far ett eget `run_id`. Avvikelser i
 `money_migration_issues` ar append-only sa att nya avvikelser kan skiljas fran

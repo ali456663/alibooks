@@ -7,8 +7,8 @@ testas och slappas. Inget steg andrar historiska verifikat.
 Bakgrund: journalens auktoritativa kolumner `debit` och `credit` var heltal i
 SEK fore steg 2 och ar nu `numeric(19,2)`. Kolumnerna `debit_minor` och `credit_minor` ar oreskuggor som triggers
 haller lika med legacy * 100. Databasens balansspar raknar redan i oren.
-`MoneyMigrationVerifier` stoppar uppstart om ett legacybelopp har oren innan
-`API_MINOR_UNIT_AUTHORITATIVE` ar sant. Se [beloppssakerhet](money-safety.md).
+`MoneyMigrationVerifier` stoppar uppstart om ett belopp har oren i en kolumn som
+avsiktligt ar hela kronor (revisionslogg, momsdeklarationens rutor). Se [beloppssakerhet](money-safety.md).
 
 ## Ordning och skal
 
@@ -22,8 +22,8 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart pa branch `feat/ore-steg2-journalkarna`. En verifikation med oren sparas, balanseras och lases efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Klart pa branch `feat/ore-steg3-skrivfloden` for alla floden i `AccountingService`. Bankimporten och SIE-importen tar fortfarande hela kronor; de foljer med steg 4. Konto 3740 och avrundningsregeln for momsdeklarationen ska bekraftas av redovisningskonsult. |
-| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`), leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) bankrader, bankimport av kostnader och bankavstamning (`feat/ore-steg4-bankavstamning`) samt kortkop (`feat/ore-steg4-kortkop`) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, produkter och SIE-import. Samma monster per dokument, se nedan. |
-| 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | Checklistan nedan ar skriven. Kan inte klarmarkeras forran steg 4 ar klart och sju dygn har gatt i produktion; `readyForAuthoritativeCutover` ar `false` tills dess. |
+| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`), leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) bankrader, bankimport av kostnader och bankavstamning (`feat/ore-steg4-bankavstamning`) samt kortkop (`feat/ore-steg4-kortkop`) ar klara. Kundfakturor/kredit, kundbetalningar, produkter, SIE-import, agartransaktioner, Stripe-utbetalningar och Stripe-webbforsaljning klara pa `feat/ore-steg4-kundfakturor` (2026-12-05). Steg 4 ar klart i koden. |
+| 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | `API_MINOR_UNIT_AUTHORITATIVE` ar `true` sedan 2026-12-05. Kan inte klarmarkeras forran sju dygn har gatt i produktion, restore ar repeterad och redovisningskonsulten har svarat; `readyForAuthoritativeCutover` ar `false` tills dess. |
 
 ## Regler som maste galla i alla steg
 
@@ -495,6 +495,34 @@ kreditfaktura -184,88 och aterbetalning 0,88 bokfors exakt; Stripe-betalning
 50,01 (5001 oren) bokfors exakt. Mot utvecklingsdatabasen skapades produkten
 och fakturan via API:t med samma belopp (testdata togs bort efterat).
 
+## Steg 4: sista flodena och sista stoppen (2026-12-05)
+
+- Agartransaktioner (`owner_transactions.amount`, nyckel `owner-numeric-v1`) och
+  Stripe-utbetalningar (`stripe_payouts` brutto, avgift, netto, nyckel
+  `stripe-numeric-v1`) ar `numeric(19,2)` med exakta oreskuggor och
+  decimalvakt. API:erna tar kronor med hogst tva decimaler (400 annars) och
+  bokfor exakt i oren. Det finns ingen helkronekonstruktor kvar (`ofMinor`).
+- Manuell Stripe-webbforsaljning tar totalbelopp med oren; netto och moms delas
+  en gang i oren i backend (`createStripeExternalSaleEntriesMinor`).
+- Anlaggningstillgangar och periodiseringar (lokala underlag som leder till ett
+  manuellt verifikat) tar oren.
+- Journalexporten, momsdeklarationsarkivet och periodstangningens lista over
+  senbokforda verifikat stoppar inte langre pa oren; de visar exakta belopp.
+  Revisionsloggens beloppskolumn (hela kronor) avrundas med deklarationsregeln
+  och verifikaten behaller exakta oren.
+- Kvar i hela kronor, med avsikt: revisionsloggens beloppskolumn och
+  momsdeklarationens rutor. Decimaler dar stoppas fortfarande av
+  `MoneyMigrationVerifier`.
+- `API_MINOR_UNIT_AUTHORITATIVE` ar `true` (egen commit). Systemstatus visar
+  `unit=ore` och `supportsMinorUnits=true`; `productionBookkeepingReady` blir
+  sant forst nar `readyForAuthoritativeCutover` ar sant, dvs. efter villkor 2
+  och 3 i produktion. Granssnittets sparr for riktig data kraver bada.
+
+Verifierat 2026-12-05: 675 enhetstester, 363 databastester, 217 JS-tester och
+alla frontend- och skriptkontroller grona. Databastester: agaruttag 1234,56 och
+Stripe-utbetalning 1000,50 / avgift 29,37 / netto 971,13 lagras och bokfors
+exakt; tre decimaler nekas; databasvakten nekar felaktiga skuggor.
+
 ## Steg 5: overgang (checklista)
 
 `MoneyMigrationVerifier` satter `readyForAuthoritativeCutover=true` forst nar
@@ -510,7 +538,7 @@ alla tre villkoren nedan ar uppfyllda. Status syns i penningkontrollens
 2. **Sju dygn i foljd med felfria fullkontroller** (UTC-dygn, `issue_count=0`)
    i produktion, alla efter den senaste schemaandringen
    (`expense-numeric-v1`, `supplier-numeric-v1`, `card-numeric-v1`,
-   `invoice-numeric-v1` och kommande nycklar). Kontrollen kors vid uppstart
+   `invoice-numeric-v1`, `owner-numeric-v1`, `stripe-numeric-v1`). Kontrollen kors vid uppstart
    och nattligen; ett enda blockerat korning nollstaller raknaren.
 3. **Restore-repetition.** Kor `scripts/backup-restore-verify.mjs` mot en
    farsk produktionskopia enligt [backup och restore](backup-restore-runbook.md).
@@ -528,6 +556,8 @@ Utover de automatiska villkoren:
 5. **Dokumentation**: denna plan, [money-safety](money-safety.md) och
    go-live-beslutet uppdateras med datum, versionsnummer och vem som beslutat.
 
-Status 2026-12-05: villkor 1-5 ar inte uppfyllda. Punkt 2 och 3 kan bara goras
-i produktion och kan inte klarmarkeras fran en utvecklingsmiljo.
+Status 2026-12-05: villkor 1 ar uppfyllt i koden (`API_MINOR_UNIT_AUTHORITATIVE=true`,
+se avsnittet ovan). Villkor 2-5 ar inte uppfyllda. Punkt 2 och 3 kan bara goras
+i produktion och kan inte klarmarkeras fran en utvecklingsmiljo; punkt 4 kraver
+redovisningskonsultens skriftliga besked.
 
