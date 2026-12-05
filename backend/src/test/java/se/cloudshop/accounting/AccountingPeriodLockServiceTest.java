@@ -512,7 +512,7 @@ class AccountingPeriodLockServiceTest {
     PeriodCloseCheckResult result = periodLockService.checkPeriod(lockDate);
 
     assertThat(result.readyToLock()).isFalse();
-    assertThat(result.bankReconciliationDifference()).isEqualTo(250);
+    assertThat(result.bankReconciliationDifference()).isEqualByComparingTo("250");
     assertThat(result.bankReconciliationCriticalIssueCount()).isEqualTo(1);
     assertThat(result.bankReconciliationWarningIssueCount()).isEqualTo(1);
     assertThat(result.blockers())

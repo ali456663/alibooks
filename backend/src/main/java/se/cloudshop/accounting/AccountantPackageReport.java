@@ -24,7 +24,7 @@ public record AccountantPackageReport(
     int vatCriticalIssues,
     int accountSignCriticalIssues,
     int accountSignWarningIssues,
-    int bankReconciliationDifference,
+    java.math.BigDecimal bankReconciliationDifference,
     int bankReconciliationCriticalIssues,
     int bankReconciliationWarningIssues,
     int receivablesInvoiceCount,

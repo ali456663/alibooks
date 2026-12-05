@@ -202,7 +202,7 @@ public class AccountingExportController {
     csv.append("Kritiska momspunkter,").append(report.vatCriticalIssues()).append("\n");
     csv.append("Kritiska kontotecken,").append(report.accountSignCriticalIssues()).append("\n");
     csv.append("Kontotecken varningar,").append(report.accountSignWarningIssues()).append("\n");
-    csv.append("Bankdifferens,").append(report.bankReconciliationDifference()).append("\n");
+    csv.append("Bankdifferens,").append(se.cloudshop.money.ReportMoney.text(report.bankReconciliationDifference())).append("\n");
     csv.append("Kritiska bankavstamningspunkter,").append(report.bankReconciliationCriticalIssues()).append("\n");
     csv.append("Bankavstamningsvarningar,").append(report.bankReconciliationWarningIssues()).append("\n");
     csv.append("Oppna kundfakturor,").append(report.receivablesInvoiceCount()).append("\n");

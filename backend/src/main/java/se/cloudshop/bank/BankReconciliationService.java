@@ -2,6 +2,7 @@ package se.cloudshop.bank;
 
 import static se.cloudshop.accounting.ReportAmounts.reportAmount;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -16,6 +17,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import se.cloudshop.money.ReportMoney;
 import se.cloudshop.accounting.JournalEntry;
 import se.cloudshop.accounting.JournalEntryRepository;
 
@@ -54,9 +56,9 @@ public class BankReconciliationService {
         .stream()
         .filter(entry -> isWithinPeriod(entry.getBankDate(), periodFrom, periodTo))
         .toList();
-    // Validate every source row before aggregation. Otherwise two invalid ore values
-    // could cancel each other in a legacy whole-krona report.
-    bankRows.forEach(row -> issueWholeKrona(row, "bankavstamningsrad"));
+    // Validate every source row before aggregation, so a contradicting row stops the report
+    // instead of cancelling against another one.
+    bankRows.forEach(this::bankAmountMinor);
     List<BankReconciliationEntry> bookedRows = bankRows.stream()
         .filter(entry -> "booked".equalsIgnoreCase(entry.getStatus()))
         .toList();
@@ -71,9 +73,9 @@ public class BankReconciliationService {
         .mapToLong(this::bankAmountMinor)
         .reduce(0L, Math::addExact);
     long differenceMinor = Math.subtractExact(ledgerMovementMinor, reconciledMovementMinor);
-    int ledgerMovement = reportWholeKrona(ledgerMovementMinor, "ledger movement");
-    int reconciledMovement = reportWholeKrona(reconciledMovementMinor, "reconciled movement");
-    int difference = reportWholeKrona(differenceMinor, "reconciliation difference");
+    BigDecimal ledgerMovement = ReportMoney.kronor(ledgerMovementMinor);
+    BigDecimal reconciledMovement = ReportMoney.kronor(reconciledMovementMinor);
+    BigDecimal difference = ReportMoney.kronor(differenceMinor);
 
     List<BankReconciliationIssue> issues = new ArrayList<>();
     checkJournalLinks(allJournalEntries, allBankRows, bankJournalEntries, bankRows, issues);
@@ -99,14 +101,14 @@ public class BankReconciliationService {
       ));
     }
 
-    if (difference != 0) {
+    if (differenceMinor != 0L) {
       issues.add(new BankReconciliationIssue(
           "critical",
           "bank_reconciliation_difference",
           null,
           "",
           difference,
-          "Booked movement on account 1930 differs from booked bank rows by " + difference + " SEK."
+          "Booked movement on account 1930 differs from booked bank rows by " + ReportMoney.text(differenceMinor) + " SEK."
       ));
     }
 
@@ -115,7 +117,7 @@ public class BankReconciliationService {
         "skipped_bank_row",
         entry.getBankDate(),
         entry.getReference(),
-        issueWholeKrona(entry, "skippad bankrad"),
+        ReportMoney.kronor(bankAmountMinor(entry)),
         "A bank row was skipped and should be reviewed before period close."
     )));
 
@@ -126,7 +128,7 @@ public class BankReconciliationService {
             "missing_bank_reference",
             entry.getBankDate(),
             "",
-            issueWholeKrona(entry, "bokford bankrad"),
+            ReportMoney.kronor(bankAmountMinor(entry)),
             "A booked bank row is missing reference or transaction id."
         )));
 
@@ -173,7 +175,7 @@ public class BankReconciliationService {
       if (row.getBankDate() == null || row.getBankRowId() == null || row.getBankRowId().isBlank()
           || bankIdCounts.getOrDefault(row.getBankRowId(), 0L) > 1) {
         issues.add(new BankReconciliationIssue("critical", "invalid_bank_identity_or_date", row.getBankDate(), row.getBankRowId(),
-            issueWholeKrona(row, "bankrad"), "Bank row has an absent date or missing/duplicated identity."));
+            ReportMoney.kronor(bankAmountMinor(row)), "Bank row has an absent date or missing/duplicated identity."));
         continue;
       }
       if ("skipped".equalsIgnoreCase(row.getStatus()) && row.getJournalEntryId() == null) continue;
@@ -188,12 +190,12 @@ public class BankReconciliationService {
           || signedMinorMovement(journal) != bankAmountMinor(row)) problem = "bank_journal_link_mismatch";
       if (problem == null) matched.add(journal.getId());
       else issues.add(new BankReconciliationIssue("critical", problem, row.getBankDate(), row.getBankRowId(),
-          issueWholeKrona(row, "bankrad"), "Bank row " + row.getBankRowId() + " requires review: " + problem + "."));
+          ReportMoney.kronor(bankAmountMinor(row)), "Bank row " + row.getBankRowId() + " requires review: " + problem + "."));
     }
     for (JournalEntry journal : periodJournal) {
       if (journal.getId() == null || !matched.contains(journal.getId())) {
         issues.add(new BankReconciliationIssue("critical", "unmatched_journal_entry", journal.getVoucherDate(),
-            journal.getVoucherNumber(), reportWholeKrona(signedMinorMovement(journal), "unmatched journal movement"),
+            journal.getVoucherNumber(), ReportMoney.kronor(signedMinorMovement(journal)),
             "Journal row " + journal.getId() + " on account 1930 has no verified bank row link."));
       }
     }
@@ -213,33 +215,10 @@ public class BankReconciliationService {
   }
 
   private long bankAmountMinor(BankReconciliationEntry row) {
-    Long shadow = row.getAmountMinor();
-    return shadow == null ? Math.multiplyExact((long) row.getAmount(), 100L) : shadow;
-  }
-
-  private int issueWholeKrona(BankReconciliationEntry row, String field) {
-    long amountMinor = bankAmountMinor(row);
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankavstamningen innehaller oren i " + field + ". Rapporten har stoppats tills beloppsmigreringen ar verifierad.");
-    }
-    try {
-      return Math.toIntExact(amountMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankavstamningen innehaller ett belopp utanfor rapportens stod i " + field + ".", exception);
-    }
+    return row.getAmountMinorValue();
   }
 
   private long signedMinorMovement(JournalEntry entry) {
     return Math.subtractExact(entry.getDebitMinorValue(), entry.getCreditMinorValue());
-  }
-
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankavstamningen innehaller oren i " + field + ". Rapporten har stoppats tills beloppsmigreringen ar verifierad.");
-    }
-    return reportAmount(amountMinor / 100L);
   }
 }

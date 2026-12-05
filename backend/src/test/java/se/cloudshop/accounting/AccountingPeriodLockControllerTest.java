@@ -85,7 +85,7 @@ class AccountingPeriodLockControllerTest {
         0,
         BigDecimal.valueOf(0),
         0,
-        0,
+        BigDecimal.ZERO,
         0,
         0,
         0,

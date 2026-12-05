@@ -32,7 +32,7 @@ class BankJournalMatchAmountSafetyTest {
   );
 
   @Test
-  void candidatesStopWhenMinorShadowContainsOre() {
+  void candidatesStopWhenMinorShadowContradictsAmount() {
     BankReconciliationEntry row = new BankReconciliationEntry(new CreateBankReconciliationEntryRequest(
         "bank-row-1", LocalDate.of(2026, 9, 21), "Bank payment", "txn-1", 100, "csv", "booked", "Bank payment"));
     ReflectionTestUtils.setField(row, "amountMinor", 10050L);
@@ -42,7 +42,7 @@ class BankJournalMatchAmountSafetyTest {
     assertThatThrownBy(() -> service.candidates(1L))
         .isInstanceOfSatisfying(ResponseStatusException.class,
             exception -> org.assertj.core.api.Assertions.assertThat(exception.getStatusCode())
-                .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
+                .isEqualTo(HttpStatus.CONFLICT));
   }
 
   @Test

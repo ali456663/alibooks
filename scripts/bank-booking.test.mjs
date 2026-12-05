@@ -58,6 +58,16 @@ for (const amount of [-125, 0, 0.01, 2147483648]) {
     assert.throws(() => bankPaymentPayload({ ...row, amount }, 500));
   });
 }
+test("bank row with ore is sent exactly, never rounded", () => {
+  assert.equal(bankRowPayload({ ...row, amount: -123.4 }).amount, -123.4);
+  assert.equal(JSON.stringify(bankRowPayload({ ...row, amount: 0.07 }).amount), "0.07");
+  for (const amount of [1.005, 0.1 + 0.2, Number.NaN, 2147483648]) {
+    assert.throws(() => bankRowPayload({ ...row, amount }));
+  }
+});
+test("customer payment with ore is refused until customer invoices hold ore", () => {
+  assert.throws(() => bankPaymentPayload({ ...row, amount: 100.5 }, 500), /oren/);
+});
 test("old timestamp identities require fresh import", () => {
   assert.throws(() => bankRowPayload({ ...row, id: "bank-123456-0" }));
 });

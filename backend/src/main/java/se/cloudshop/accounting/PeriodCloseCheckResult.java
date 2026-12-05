@@ -27,7 +27,7 @@ public record PeriodCloseCheckResult(
     int vatProofPaymentMissingCount,
     BigDecimal journalIntegrityDifference,
     int journalIntegrityMissingEvidenceCount,
-    int bankReconciliationDifference,
+    java.math.BigDecimal bankReconciliationDifference,
     int bankReconciliationCriticalIssueCount,
     int bankReconciliationWarningIssueCount,
     int receivablesInvoiceCount,

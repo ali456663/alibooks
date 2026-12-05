@@ -41,12 +41,13 @@ class ExpenseControllerTest {
   private final ExpenseRepository expenseRepository = mock(ExpenseRepository.class);
   private final AccountingService accountingService = mock(AccountingService.class);
   private final AuditService auditService = mock(AuditService.class);
+  private final se.cloudshop.bank.BankImportBookingService bankImport = mock(se.cloudshop.bank.BankImportBookingService.class);
   private final ExpenseController expenseController = new ExpenseController(
       authHeader,
       expenseRepository,
       accountingService,
       auditService,
-      mock(se.cloudshop.bank.BankImportBookingService.class)
+      bankImport
   );
 
   @Test
@@ -92,13 +93,14 @@ class ExpenseControllerTest {
   }
 
   @Test
-  void expenseWithOreCannotMatchAWholeKronaBankRow() {
-    assertThatThrownBy(() -> expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+  void expenseWithOreReservesTheExactOreBankRowAmount() {
+    when(expenseRepository.save(any(Expense.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    se.cloudshop.bank.BankImportRow row = new se.cloudshop.bank.BankImportRow(
+        "row-1", LocalDate.of(2026, 7, 1), "Kaffe", "ref", new java.math.BigDecimal("-123.40"));
+    expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
         LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.72"), new java.math.BigDecimal("24.68"),
-        "5420", "1930", new se.cloudshop.bank.BankImportRow("row-1", LocalDate.of(2026, 7, 1), "Kaffe", "ref", -123))))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Bank import rows are whole kronor");
-    verify(expenseRepository, never()).save(any(Expense.class));
+        "5420", "1930", row));
+    verify(bankImport).reserve(row, LocalDate.of(2026, 7, 1), -12340L);
   }
 
   @Test

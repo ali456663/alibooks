@@ -192,7 +192,7 @@ public class OrderController {
     authHeader.requireValidToken(authorizationHeader);
     if (request != null && request.bankRow() != null) {
       if (request.paidAmount() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Explicit bank payment amount is required.");
-      bankImport.reserve(request.bankRow(), request.paymentDate(), request.paidAmount());
+      bankImport.reserve(request.bankRow(), request.paymentDate(), Math.multiplyExact((long) request.paidAmount(), 100L));
     }
     orderRepository.lockById(id);
     Order order = orderRepository.findById(id)

@@ -22,7 +22,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart pa branch `feat/ore-steg2-journalkarna`. En verifikation med oren sparas, balanseras och lases efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Klart pa branch `feat/ore-steg3-skrivfloden` for alla floden i `AccountingService`. Bankimporten och SIE-importen tar fortfarande hela kronor; de foljer med steg 4. Konto 3740 och avrundningsregeln for momsdeklarationen ska bekraftas av redovisningskonsult. |
-| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`) och leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, kortkop, produkter, bank- och SIE-import samt bankavstamningen. Samma monster per dokument, se nedan. |
+| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`), leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) och bankrader, bankimport av kostnader och bankavstamning (`feat/ore-steg4-bankavstamning`) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, kortkop, produkter och SIE-import. Samma monster per dokument, se nedan. |
 | 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | Checklistan nedan ar skriven. Kan inte klarmarkeras forran steg 4 ar klart och sju dygn har gatt i produktion; `readyForAuthoritativeCutover` ar `false` tills dess. |
 
 ## Regler som maste galla i alla steg
@@ -381,13 +381,10 @@ Branch `feat/ore-steg4-leverantorer`.
 - **"SEK SEK" i granssnittet.** `formatKronor` lagger sjalv till "SEK";
   dubbla enheter togs bort.
 
-### Kvar som blockerar periodlasning med oren
+### Kvar som blockerade periodlasning med oren (lost)
 
-Bankavstamningen (`BankReconciliationService`, `BankJournalMatchService`)
-raknar fortfarande i hela kronor och stoppar med 422 sa fort 1930 har en
-rorelse med oren. Eftersom kostnader och leverantorsbetalningar nu bokfors
-med oren mot 1930 maste bankavstamningen goras om till oren innan
-periodlasning fungerar med riktiga data. Det ar nasta steg.
+Bankavstamningen stoppade med 422 sa fort 1930 hade en rorelse med oren. Det
+ar lost i avsnittet "Steg 4: bankrader och bankavstamning" nedan.
 
 ### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
 
@@ -400,6 +397,45 @@ periodlasning fungerar med riktiga data. Det ar nasta steg.
 - End-to-end i webblasaren: leverantorsfaktura 1 250,50 skapades via
   formularet, delbetalning 100,25 registrerades, kortet visar 1 150,25 SEK
   kvar och meddelandet "Delbetalning pa 100,25 SEK".
+
+## Steg 4: bankrader och bankavstamning
+
+- `bank_reconciliation_entries.amount` ar `numeric(19,2)` (ledgernyckel
+  `bank-numeric-v1`, samma idempotenta DO-block som ovriga dokument: ett
+  befintligt belopp med fler an tva decimaler stoppar migreringen i stallet
+  for att avrundas). Triggern anvander `guard_decimal_money_integrity`, sa
+  databasen nekar en oreskugga som inte ar exakt beloppet * 100.
+- `BankReconciliationEntry`, `BankImportRow` och
+  `CreateBankReconciliationEntryRequest` tar `BigDecimal` med hogst tva
+  decimaler. En rad dar oreskugga och belopp motsager varandra stoppas med 409.
+- `BankReconciliationService` och `BankJournalMatchService` raknar i oren
+  (`long`) och redovisar exakta kronor. Den gamla grensen pa 2 147 483 647 kr
+  for rapportsummor ar borta; en differens redovisas som kritisk punkt i
+  stallet for att ge 422.
+- Periodlasningens kontroll (`/accounting-period/close-check`) och
+  redovisningspaketet visar bankdifferensen exakt (t.ex. "1740.86 SEK").
+- Bankimport av kostnader: CSV-filens belopp behaller oren
+  (`kronorFromMinor`), kostnaden delas i netto och moms bara nar delningen ar
+  exakt pa oret (`exactOreTaxInclusiveSplit`), annars kravs manuell kontroll.
+  Ingen moms avrundas i granssnittet.
+- Kundbetalningar fran bankraden ar fortfarande hela kronor (kundfakturor ar
+  nasta steg). En inbetalning med oren nekas i frontend och backend med ett
+  tydligt meddelande; beloppet avrundas aldrig.
+- SIE-importen stoppar fortfarande pa oren (`wholeSekFromMinor`).
+
+### Verifierat 2026-12-05 (lokal testmiljo, syntetiska data)
+
+- Alla enhetstester och 358 databastester (Postgres 16) grona. Nytt
+  databastest: kostnad 98,72 + 24,68 kopplad till bankrad -123,40; databasen
+  har `numeric(19,2)` och -12340 i oreskuggan, bankavstamningen visar
+  differens 0 och inga kritiska punkter, periodkontrollen svarar 200 utan
+  orestopp, tre decimaler nekas och databasvakten nekar en felaktig skugga.
+- Alla frontendkontroller och 218 JS-tester grona (bankrad med oren skickas
+  exakt, 1.005 och 0.1+0.2 nekas, kundbetalning med oren nekas).
+- Mot utvecklingsdatabasen: `close-check` som tidigare gav 422 "innehaller
+  oren" svarar nu 200 med de verkliga blockerarna. I webblasaren lastes en
+  bank-CSV med -61,60 in; kostnaden bokfordes som 49,28 + 12,32 och bankraden
+  lankades.
 
 ## Steg 5: overgang (checklista)
 

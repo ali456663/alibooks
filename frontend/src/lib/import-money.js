@@ -30,8 +30,16 @@ export function wholeSekFromMinor(minor) {
   return Number(minor / 100n);
 }
 
+// Bank rows hold ore since step 4: the amount is exact kronor with at most two
+// decimals, taken from the exact ore so it never drifts from the file.
+export function kronorFromMinor(minor) {
+  if (typeof minor !== "bigint") throw new Error("Beloppet maste vara exakta oren.");
+  if (minor > LIMIT * 100n || minor < -LIMIT * 100n) throw new Error("Beloppet overskrider AliBooks nuvarande beloppsgrans.");
+  return Number(minor) / 100;
+}
+
 export function bankRowAmount(cells, { amountIndex, creditIndex, debitIndex }) {
-  if (amountIndex >= 0) return wholeSekFromMinor(parseSekMinor(cells[amountIndex]));
+  if (amountIndex >= 0) return kronorFromMinor(parseSekMinor(cells[amountIndex]));
   if (creditIndex < 0 && debitIndex < 0) throw new Error("Bankfilen saknar en entydig beloppskolumn.");
   const read = index => index < 0 || !String(cells[index] ?? "").trim() ? 0n : parseSekMinor(cells[index]);
   const credit = read(creditIndex);
@@ -39,7 +47,7 @@ export function bankRowAmount(cells, { amountIndex, creditIndex, debitIndex }) {
   if (credit < 0n || debit < 0n || (credit !== 0n && debit !== 0n)) {
     throw new Error("Bankraden har tvetydiga in- och utbetalningsbelopp.");
   }
-  return wholeSekFromMinor(credit - debit);
+  return kronorFromMinor(credit - debit);
 }
 
 export function verifiedSieLines(voucher) {

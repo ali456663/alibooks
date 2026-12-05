@@ -21,6 +21,14 @@ test("whole-SEK boundary refuses positive and negative ore", () => {
   assert.equal(wholeSekFromMinor(-10000n), -100);
   for (const amount of [1n, -1n, 123456n, -123456n]) assert.throws(() => wholeSekFromMinor(amount), /oren/);
 });
+test("bank rows keep ore exactly since step 4", () => {
+  assert.equal(bankRowAmount(["-123,40"], { amountIndex: 0, creditIndex: -1, debitIndex: -1 }), -123.4);
+  assert.equal(bankRowAmount(["", "0,01"], { amountIndex: -1, creditIndex: 0, debitIndex: 1 }), -0.01);
+  const rows = parseBankCsv("Datum;Text;Belopp\n2026-09-01;Kaffe;-1 234,56\n2026-09-02;In;0,01");
+  assert.equal(rows[0].amount, -1234.56);
+  assert.equal(rows[1].amount, 0.01);
+  assert.throws(() => bankRowAmount(["12,345"], { amountIndex: 0, creditIndex: -1, debitIndex: -1 }));
+});
 test("explicit zero does not fall back to balance or other columns", () => {
   assert.equal(bankRowAmount(["0", "900", "800"], { amountIndex: 0, creditIndex: 1, debitIndex: 2 }), 0);
   assert.equal(parseBankCsv("Datum;Text;Belopp;Saldo\n2026-09-01;zero;0;900")[0].amount, 0);
@@ -37,16 +45,16 @@ for (const csv of [
   "Datum;Belopp;Amount\n2026-09-01;100;200",
   "Datum;Belopp\n2026-09-01;100;200",
   "Datum;Belopp\n2026-09-01;invalid",
-  "Datum;Belopp\n2026-09-01;100\n2026-09-02;0,01",
   "Datum;Belopp\n2026-09-01;\"100",
   'Datum;Belopp\n2026-09-01;"1"00',
   'Datum;Belopp\n2026-09-01;1"00"',
 ]) {
   test(`bank file rejects entire invalid input: ${csv}`, () => assert.throws(() => parseBankCsv(csv)));
 }
-test("quoted decimal field accepted only when exactly whole SEK", () => {
+test("quoted decimal field keeps ore exactly", () => {
   assert.equal(parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,00"')[0].amount, 125);
-  assert.throws(() => parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,01"'), /Rad 2.*oren/);
+  assert.equal(parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,01"')[0].amount, 125.01);
+  assert.throws(() => parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,015"'), /Rad 2/);
 });
 
 const sie = (debit, credit, tag = "TRANS", date = "20260901") => `#VER "A" "1" ${date} "Test"\n{\n#${tag} 1930 {} ${debit}\n#TRANS 3000 {} ${credit}\n}`;

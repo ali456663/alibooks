@@ -816,7 +816,7 @@ class CloudShopApplicationIT {
   @ParameterizedTest
   @ValueSource(strings = {"/profit-and-loss", "/balance-report", "/trial-balance", "/general-ledger",
       "/journal-integrity", "/account-sign-control", "/trial-balance/export", "/sie/export", "/sie/receipt/export",
-      "/vat-control"})
+      "/vat-control", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
   void journalReportsCarryTotalsBeyondTheOldWholeKronaRange(String path) throws Exception {
     MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
         "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
@@ -834,7 +834,7 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"/vat-report", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
+  @ValueSource(strings = {"/vat-report"})
   void oversizedReportsReturnExplicitErrorWithoutExportOrBookkeepingWrites(String path) throws Exception {
     MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
         "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
@@ -1685,6 +1685,46 @@ class CloudShopApplicationIT {
     assertThatThrownBy(() -> supplierController.updateSupplierInvoiceStatus(authorization, invoice.getId(),
         new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.now(), new BigDecimal("1.001"), "BANK-3D")))
         .hasMessageContaining("at most two decimals");
+  }
+
+  @Test
+  void bankRowWithOreReconcilesAndDoesNotBlockPeriodClose() throws Exception {
+    LocalDate day = LocalDate.now();
+    expenses.createExpense(authorization, new CreateExpenseRequest(day, "Kaffe ore", new BigDecimal("98.72"),
+        new BigDecimal("24.68"), "5420", "1930",
+        new se.cloudshop.bank.BankImportRow("ore-row-1", day, "Kaffe", "ref", new BigDecimal("-123.40"))));
+
+    assertThat(jdbc.queryForObject("SELECT amount FROM bank_reconciliation_entries WHERE bank_row_id = 'ore-row-1'",
+        BigDecimal.class)).isEqualByComparingTo("-123.40");
+    assertThat(jdbc.queryForObject("SELECT amount_minor FROM bank_reconciliation_entries WHERE bank_row_id = 'ore-row-1'",
+        Long.class)).isEqualTo(-12_340L);
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'bank_reconciliation_entries' "
+        + "AND column_name = 'amount'", String.class)).isEqualTo("numeric:19:2");
+
+    var headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var report = new ObjectMapper().readTree(http.exchange("/bank-reconciliations/report",
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody());
+    assertThat(report.path("ledgerMovement").decimalValue()).isEqualByComparingTo("-123.40");
+    assertThat(report.path("reconciledMovement").decimalValue()).isEqualByComparingTo("-123.40");
+    assertThat(report.path("difference").decimalValue()).isEqualByComparingTo("0");
+    assertThat(report.path("criticalIssueCount").asInt()).isZero();
+
+    var check = periodLocks.checkPeriod(day);
+    assertThat(check.bankReconciliationDifference()).isEqualByComparingTo("0");
+    assertThat(check.blockers()).noneMatch(message -> message.toLowerCase().contains("oren"));
+    var response = http.exchange("/accounting-period/close-check?lockedThroughDate=" + day,
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+    // A third decimal on a bank row is refused, and the database refuses a contradicting ore shadow.
+    assertThatThrownBy(() -> expenses.createExpense(authorization, new CreateExpenseRequest(day, "Tre decimaler",
+        new BigDecimal("1.00"), new BigDecimal("0.25"), "5420", "1930",
+        new se.cloudshop.bank.BankImportRow("ore-row-2", day, "Tre", "ref", new BigDecimal("-1.255")))))
+        .isInstanceOf(ResponseStatusException.class);
+    assertThatThrownBy(() -> jdbc.update("UPDATE bank_reconciliation_entries SET amount_minor = -12341 WHERE bank_row_id = 'ore-row-1'"))
+        .hasMessageContaining("Invalid operational money values");
   }
 
   @Test
@@ -2863,7 +2903,7 @@ class CloudShopApplicationIT {
     invoices.registerBankPayment(authorization, id, bankPayment("bank-test", 50));
     assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
     assertThat(bankRows.findAll()).singleElement().satisfies(row -> {
-      assertThat(row.getAmount()).isEqualTo(50);
+      assertThat(row.getAmount()).isEqualByComparingTo("50");
       assertThat(row.getStatus()).isEqualTo("booked");
       assertThat(row.getMatchLabel()).isEqualTo("Invoice " + id);
     });
@@ -2942,7 +2982,7 @@ class CloudShopApplicationIT {
     var request = bankExpense("expense-row");
     var expense = expenses.createBankExpense(authorization, request);
     assertThat(bankRows.findAll()).singleElement().satisfies(row -> {
-      assertThat(row.getAmount()).isEqualTo(-125);
+      assertThat(row.getAmount()).isEqualByComparingTo("-125");
       assertThat(row.getMatchLabel()).isEqualTo("Expense " + expense.getId());
     });
     assertThatThrownBy(() -> expenses.createBankExpense(authorization, request)).isInstanceOf(ResponseStatusException.class);

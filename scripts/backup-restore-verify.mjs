@@ -118,7 +118,7 @@ const MONEY_COLUMNS = [
   ["stripe_payouts", "gross_amount", "gross_amount_minor"],
   ["stripe_payouts", "fee_amount", "fee_amount_minor"],
   ["stripe_payouts", "net_amount", "net_amount_minor"],
-  ["bank_reconciliation_entries", "amount", "amount_minor"],
+  ["bank_reconciliation_entries", "amount", "amount_minor", { oreAllowed: true }],
   ["vat_filings", "output_vat", "output_vat_minor"],
   ["vat_filings", "input_vat", "input_vat_minor"],
   ["vat_filings", "vat_to_pay", "vat_to_pay_minor"],

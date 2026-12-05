@@ -102,11 +102,8 @@ public class ExpenseController {
     long totalMinor = netMinor + vatMinor;
     if (request.bankRow() != null) {
       if (!"1930".equals(request.paidFrom())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bank import must use account 1930.");
-      // Imported bank rows still carry whole kronor; an amount with ore cannot match one.
-      if (totalMinor % 100 != 0) {
-        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bank import rows are whole kronor; the expense total must match the bank row exactly.");
-      }
-      bankImport.reserve(request.bankRow(), request.expenseDate(), -(totalMinor / 100));
+      // The bank row holds ore; it must equal the expense total exactly (money out is negative).
+      bankImport.reserve(request.bankRow(), request.expenseDate(), -totalMinor);
     }
 
     if (request.description() == null || request.description().isBlank()) {

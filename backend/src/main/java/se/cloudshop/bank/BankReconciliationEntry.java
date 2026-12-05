@@ -29,7 +29,8 @@ public class BankReconciliationEntry {
   private LocalDate bankDate;
   private String description;
   private String reference;
-  private int amount;
+  @Column(name = "amount", precision = 19, scale = 2)
+  private java.math.BigDecimal amount;
   @Column(name = "amount_minor")
   private Long amountMinor;
   @Column(name = "currency_code", nullable = false, length = 3)
@@ -73,8 +74,8 @@ public class BankReconciliationEntry {
     this.bankDate = request.date();
     this.description = clean(request.description());
     this.reference = clean(request.reference());
-    this.amount = request.amount();
-    this.amountMinor = toMinorUnits(this.amount);
+    this.amountMinor = toMinorUnits(request.amount());
+    this.amount = java.math.BigDecimal.valueOf(this.amountMinor, 2);
     this.entryType = clean(request.type());
     this.status = clean(request.status()).isBlank() ? "booked" : clean(request.status());
     this.matchLabel = clean(request.matchLabel());
@@ -105,7 +106,8 @@ public class BankReconciliationEntry {
     return reference;
   }
 
-  public int getAmount() {
+  /** Signed kronor with two decimals; negative is money out of the bank account. */
+  public java.math.BigDecimal getAmount() {
     return amount;
   }
 
@@ -119,7 +121,15 @@ public class BankReconciliationEntry {
 
   @JsonIgnore
   public long getAmountMinorValue() {
-    return amountMinor == null ? toMinorUnits(amount) : amountMinor;
+    if (amountMinor == null) {
+      return toMinorUnits(amount);
+    }
+    // Both forms are stored; if they disagree neither can be trusted for reconciliation.
+    if (amount != null && toMinorUnits(amount) != amountMinor) {
+      throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+          "Bank row amount has contradicting kronor and ore values. Run the money verifier before continuing.");
+    }
+    return amountMinor;
   }
 
   public String getType() {
@@ -142,10 +152,12 @@ public class BankReconciliationEntry {
     return bookedAt;
   }
 
-  /** Existing whole-krona values remain authoritative during the staged migration. */
+  /** Only an absent shadow is filled; a contradiction is never repaired here. */
   @PostLoad
   void synchronizeMinorUnitShadowFromLegacy() {
-    synchronizeMinorUnits();
+    if (amountMinor == null && amount != null) {
+      amountMinor = toMinorUnits(amount);
+    }
   }
 
   @PrePersist
@@ -158,11 +170,15 @@ public class BankReconciliationEntry {
     return value == null ? "" : value.trim();
   }
 
-  private long toMinorUnits(int amount) {
+  // Exact: more than two decimals or a value outside the long range is refused, never rounded.
+  private static long toMinorUnits(java.math.BigDecimal amount) {
+    if (amount == null) {
+      throw new IllegalArgumentException("Bank amount is required.");
+    }
     try {
-      return Math.multiplyExact((long) amount, 100L);
+      return amount.movePointRight(2).longValueExact();
     } catch (ArithmeticException exception) {
-      throw new IllegalArgumentException("Bank amount is outside the supported minor-unit range.", exception);
+      throw new IllegalArgumentException("Bank amount must be a whole number of ore within the supported range.", exception);
     }
   }
 

@@ -2038,7 +2038,7 @@ public class AccountingService {
     items.add(new AccountantPackageItem(
         "Bankavstamning",
         bankReconciliationReport.criticalIssueCount() > 0 ? "critical" : bankReconciliationReport.warningIssueCount() > 0 ? "warning" : "ok",
-        "Bankdifferens " + bankReconciliationReport.difference() + " SEK, " + bankReconciliationReport.criticalIssueCount() + " kritiska och " + bankReconciliationReport.warningIssueCount() + " varningar.",
+        "Bankdifferens " + se.cloudshop.money.ReportMoney.text(bankReconciliationReport.difference()) + " SEK, " + bankReconciliationReport.criticalIssueCount() + " kritiska och " + bankReconciliationReport.warningIssueCount() + " varningar.",
         "/bank-reconciliations/report/export"
     ));
     items.add(new AccountantPackageItem(

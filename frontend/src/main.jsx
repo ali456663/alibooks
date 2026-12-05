@@ -565,6 +565,25 @@ function exactWholeKronaTaxInclusiveSplit(totalAmount, vatPercent) {
   };
 }
 
+// Splits a tax-inclusive amount in ore into net and VAT only when the split is
+// exact to the ore. Anything else is refused so no VAT amount is rounded here.
+function exactOreTaxInclusiveSplit(totalAmount, vatPercent) {
+  const totalMinor = Math.round(Number(totalAmount) * 100);
+  const rate = Number(vatPercent);
+  if (!Number.isSafeInteger(totalMinor) || totalMinor / 100 !== Number(totalAmount)
+      || !Number.isSafeInteger(rate) || rate < 0) {
+    return { netAmount: Number(totalAmount), vatAmount: 0, vatError: true };
+  }
+  if (rate === 0) return { netAmount: totalMinor / 100, vatAmount: 0, vatError: false };
+  const numerator = totalMinor * 100;
+  const denominator = 100 + rate;
+  if (!Number.isSafeInteger(numerator) || numerator % denominator !== 0) {
+    return { netAmount: totalMinor / 100, vatAmount: 0, vatError: true };
+  }
+  const netMinor = numerator / denominator;
+  return { netAmount: netMinor / 100, vatAmount: (totalMinor - netMinor) / 100, vatError: false };
+}
+
 function invoicePreviewFor(service, quantityValue) {
   if (!service || !serviceHasInvoicePrice(service)) {
     return null;
@@ -7004,7 +7023,7 @@ function App() {
 
   function bankImportExpenseAmounts(row, category = bankImportExpenseCategory(row), vatRate = bankImportExpenseVatRate(row, category)) {
     const total = Math.abs(row.amount || 0);
-    return exactWholeKronaTaxInclusiveSplit(total, vatRate);
+    return exactOreTaxInclusiveSplit(total, vatRate);
   }
 
   function normalizeBankImportMatchText(value) {
@@ -7028,7 +7047,7 @@ function App() {
     return expenses.find((expense) => {
       const expenseText = normalizeBankImportMatchText(expense.description);
       const sameDate = (expense.expenseDate || "") === rowDate;
-      const sameAmount = (expense.totalAmount || 0) === rowAmount;
+      const sameAmount = toMinor(expense.totalAmount) === toMinor(rowAmount);
       const similarText = rowText && expenseText && (rowText.includes(expenseText) || expenseText.includes(rowText));
 
       return sameDate && sameAmount && similarText;
@@ -7242,8 +7261,8 @@ function App() {
 
     if (amounts.vatError) {
       setBankImportMessage(language === "sv"
-        ? "Bankradens totalbelopp kan inte delas exakt i netto och moms i hela kronor. Kontrollera kvittot manuellt."
-        : "The bank row total cannot be split into exact whole-krona net and VAT amounts. Review the receipt manually.");
+        ? "Bankradens totalbelopp kan inte delas exakt i netto och moms pa oret. Kontrollera kvittot och bokfor kostnaden manuellt."
+        : "The bank row total cannot be split into net and VAT exact to the ore. Review the receipt and book the expense manually.");
       return;
     }
 
@@ -14496,9 +14515,9 @@ function App() {
   const bankImportExpenseReadyCount = bankImportRows.filter((row) => bankImportWorkflow(row).key === "expenseReady").length;
   const bankImportNeedsReviewCount = bankImportRows.filter((row) => ["expenseReview", "incomingReview"].includes(bankImportWorkflow(row).key)).length;
   const bankImportAlreadyBookedCount = bankImportRows.filter((row) => bankImportWorkflow(row).key === "alreadyBooked").length;
-  const bankImportTotalAmount = bankImportRows.reduce((sum, row) => sum + (row.amount || 0), 0);
-  const bankImportIncomingAmount = bankImportRows.filter((row) => (row.amount || 0) > 0).reduce((sum, row) => sum + (row.amount || 0), 0);
-  const bankImportOutgoingAmount = bankImportRows.filter((row) => (row.amount || 0) < 0).reduce((sum, row) => sum + Math.abs(row.amount || 0), 0);
+  const bankImportTotalAmount = addMoney(...bankImportRows.map((row) => row.amount || 0));
+  const bankImportIncomingAmount = addMoney(...bankImportRows.filter((row) => (row.amount || 0) > 0).map((row) => row.amount));
+  const bankImportOutgoingAmount = addMoney(...bankImportRows.filter((row) => (row.amount || 0) < 0).map((row) => Math.abs(row.amount)));
   const stripeReceivableEntries = journalEntries.filter((entry) => entry.accountNumber === "1580");
   const stripeWebsiteSaleEntries = stripeReceivableEntries.filter((entry) =>
     (entry.debit || 0) > 0 && String(entry.description || "").toLowerCase().includes("stripe website sale")
@@ -14521,7 +14540,7 @@ function App() {
   const bankReconciliationOutgoingAmount = bankReconciliationBookedRows
     .filter((entry) => (entry.amount || 0) < 0)
     .reduce((sum, entry) => sum + Math.abs(entry.amount || 0), 0);
-  const bankReconciliationOpenAmount = bankImportRows.reduce((sum, row) => sum + (row.amount || 0), 0);
+  const bankReconciliationOpenAmount = addMoney(...bankImportRows.map((row) => row.amount || 0));
   const filteredBankImportRows = bankImportRows.filter((row) => {
     const match = findBankImportMatch(row);
     const hasMatch = Boolean(match);
@@ -36981,7 +37000,7 @@ function App() {
                       key={row.id}
                       onClick={() => restoreSkippedBankImportRow(row)}
                     >
-                      {language === "sv" ? "Aterstall" : "Restore"} {row.date || "-"} {row.amount} SEK
+                      {language === "sv" ? "Aterstall" : "Restore"} {row.date || "-"} {formatKronor(row.amount, language)}
                     </button>
                   ))}
                 </div>
@@ -37020,15 +37039,15 @@ function App() {
                   </article>
                   <article>
                     <span>{language === "sv" ? "Inbetalningar" : "Incoming"}</span>
-                    <strong>{bankImportIncomingAmount} SEK</strong>
+                    <strong>{formatKronor(bankImportIncomingAmount, language)}</strong>
                   </article>
                   <article>
                     <span>{language === "sv" ? "Utbetalningar" : "Outgoing"}</span>
-                    <strong>{bankImportOutgoingAmount} SEK</strong>
+                    <strong>{formatKronor(bankImportOutgoingAmount, language)}</strong>
                   </article>
                   <article>
                     <span>{language === "sv" ? "Netto bankfil" : "Bank file net"}</span>
-                    <strong>{bankImportTotalAmount} SEK</strong>
+                    <strong>{formatKronor(bankImportTotalAmount, language)}</strong>
                   </article>
                 </div>
                 <div className="bank-workflow-grid">
@@ -37140,7 +37159,7 @@ function App() {
                           <span>{workflow.nextAction}</span>
                         </div>
                         <div>
-                          <strong>{row.amount} SEK</strong>
+                          <strong>{formatKronor(row.amount, language)}</strong>
                           {match ? (
                             <>
                               <span>{language === "sv" ? "Matchar" : "Matches"}: {invoiceNumber(match)}</span>
@@ -37234,11 +37253,11 @@ function App() {
                                   {suggestedExpenseAmounts.vatError ? (
                                     <span className="warning-text">
                                       {language === "sv"
-                                        ? "Kontroll krävs: totalbeloppet kan inte delas exakt i hela kronor och moms."
-                                        : "Review required: the total cannot be split into exact whole-krona net and VAT amounts."}
+                                        ? "Kontroll krävs: totalbeloppet kan inte delas exakt i netto och moms på öret."
+                                        : "Review required: the total cannot be split into net and VAT exact to the ore."}
                                     </span>
                                   ) : (
-                                    <span>{language === "sv" ? "Netto/moms" : "Net/VAT"}: {suggestedExpenseAmounts.netAmount} / {suggestedExpenseAmounts.vatAmount} SEK</span>
+                                    <span>{language === "sv" ? "Netto/moms" : "Net/VAT"}: {formatKronor(suggestedExpenseAmounts.netAmount, language)} / {formatKronor(suggestedExpenseAmounts.vatAmount, language)}</span>
                                   )}
                                   {existingExpenseMatch && (
                                     <span className="warning-text">

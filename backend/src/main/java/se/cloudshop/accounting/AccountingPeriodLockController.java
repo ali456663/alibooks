@@ -69,7 +69,7 @@ public class AccountingPeriodLockController {
     csv.append("Saknade momsbetalningsverifikat,").append(result.vatProofPaymentMissingCount()).append("\n");
     csv.append("Bokforingskedja differens,").append(result.journalIntegrityDifference()).append("\n");
     csv.append("Bokforingskedja saknade kallkopplingar,").append(result.journalIntegrityMissingEvidenceCount()).append("\n");
-    csv.append("Bankdifferens,").append(result.bankReconciliationDifference()).append("\n");
+    csv.append("Bankdifferens,").append(se.cloudshop.money.ReportMoney.text(result.bankReconciliationDifference())).append("\n");
     csv.append("Kritiska bankavstamningspunkter,").append(result.bankReconciliationCriticalIssueCount()).append("\n");
     csv.append("Bankavstamningsvarningar,").append(result.bankReconciliationWarningIssueCount()).append("\n");
     csv.append("Oppna kundfakturor,").append(result.receivablesInvoiceCount()).append("\n");

@@ -632,3 +632,12 @@ decimaler nekas med 400. Leverantorsreskontran, reskontrakontrollen
 1510/2440 och periodlasningens leverantorsskulder raknar i oren. En
 leverantorsfaktura dar oreskugga och kronbelopp inte stammer stoppas med 409.
 Se [oremigreringen](ore-migrering-plan.md).
+
+## Bankrader och bankavstamning i oren (2026-12-05)
+
+`bank_reconciliation_entries.amount` ar `numeric(19,2)` med exakt oreskugga
+(`bank-numeric-v1`). Bankimportens CSV behaller oren, bankavstamningen och
+periodlasningens bankkontroll raknar i oren och redovisar exakta kronor. En
+bankrad dar skugga och belopp motsager varandra stoppas med 409. Kostnader
+fran bankrader delas i netto och moms bara nar delningen ar exakt pa oret.
+Kundbetalningar med oren nekas tills kundfakturorna lagras i oren.
