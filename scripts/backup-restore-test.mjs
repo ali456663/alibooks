@@ -448,16 +448,16 @@ sh() {
 
     sql(source, "INSERT INTO supplier_invoice_payments VALUES (2, 125.50, 12550, 'SEK');");
     backup();
-    await assert.rejects(verifyBackup(dump, receipts), /supplier_invoice_payments.amount/);
+    await verifyBackup(dump, receipts);
     sql(source, "DELETE FROM supplier_invoice_payments WHERE id = 2;");
-    console.log("PASS: exact-cent fractional supplier payment blocks restore approval"); passed++;
+    console.log("PASS: exact ore supplier payment passes restore approval"); passed++;
 
     sql(source, "ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric;");
     sql(source, "INSERT INTO invoice_payments VALUES (1, 125.50, 12550, 'SEK');");
     backup();
-    await assert.rejects(verifyBackup(dump, receipts), /invoice_payments.amount/);
+    await verifyBackup(dump, receipts);
     sql(source, "DELETE FROM invoice_payments WHERE id = 1;");
-    console.log("PASS: historical fractional customer payment blocks restore approval"); passed++;
+    console.log("PASS: exact ore customer payment passes restore approval"); passed++;
 
     sql(source, "ALTER TABLE expenses ALTER COLUMN net_amount TYPE numeric; "
       + "ALTER TABLE expenses ALTER COLUMN total_amount TYPE numeric; "
@@ -466,12 +466,12 @@ sh() {
       + "total_amount = 125.50, total_amount_minor = 12550 WHERE id = 1; "
       + "ALTER TABLE expenses ENABLE TRIGGER a_expenses_money_integrity_guard;");
     backup();
-    await assert.rejects(verifyBackup(dump, receipts), /expenses.net_amount/);
+    await verifyBackup(dump, receipts);
     sql(source, "ALTER TABLE expenses DISABLE TRIGGER a_expenses_money_integrity_guard; "
       + "UPDATE expenses SET net_amount = 125, net_amount_minor = 12500, "
       + "total_amount = 125, total_amount_minor = 12500 WHERE id = 1; "
       + "ALTER TABLE expenses ENABLE TRIGGER a_expenses_money_integrity_guard;");
-    console.log("PASS: exact-cent fractional expense blocks restore approval while legacy APIs use kronor"); passed++;
+    console.log("PASS: exact ore expense passes restore approval"); passed++;
 
     sql(source, "INSERT INTO expenses (id, receipt_storage_path, receipt_sha256, net_amount, net_amount_minor, vat_amount, vat_amount_minor, total_amount, total_amount_minor, currency_code) VALUES (2, NULL, NULL, 0, 0, 0, 0, 0, 0, 'SEK');"); backup();
     assert.equal((await verifyBackup(dump, receipts)).expensesWithoutReceipts, 1);
