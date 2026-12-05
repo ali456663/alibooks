@@ -93,16 +93,48 @@ class CardPurchaseControllerTest {
   }
 
   @Test
-  void bookCardPurchaseStopsWhenMinorShadowContainsOre() {
+  void cardPurchaseWithOreIsStoredAndBookedExactly() {
+    String authorizationHeader = authorizationHeader();
+    when(cardPurchaseRepository.save(any(CardPurchase.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    CardPurchase purchase = cardPurchaseController.createCardPurchase(authorizationHeader, new CreateCardPurchaseRequest(
+        LocalDate.of(2026, 8, 17), "Taxi", "Ali", "1234", "card-ore", new java.math.BigDecimal("61.60"),
+        new java.math.BigDecimal("12.32"), "5800", "2890"));
+    assertThat(purchase.getTotalAmount()).isEqualByComparingTo("61.60");
+    assertThat(purchase.getNetAmountMinor()).isEqualTo(4928L);
+    assertThat(purchase.getVatAmountMinor()).isEqualTo(1232L);
+    verify(auditService).record(eq("card_purchase"), eq("card_purchase"), any(), eq("created"), eq("card-ore"),
+        org.mockito.ArgumentMatchers.contains("(exact total 61.60 SEK)"), eq(62), eq(authorizationHeader));
+
+    when(cardPurchaseRepository.findById(3L)).thenReturn(Optional.of(purchase));
+    org.mockito.ArgumentCaptor<Expense> expense = org.mockito.ArgumentCaptor.forClass(Expense.class);
+    when(expenseRepository.save(expense.capture())).thenAnswer(invocation -> invocation.getArgument(0));
+    cardPurchaseController.bookCardPurchaseAsExpense(authorizationHeader, 3L);
+    assertThat(expense.getValue().getNetAmountMinorValue()).isEqualTo(4928L);
+    assertThat(expense.getValue().getVatAmountMinorValue()).isEqualTo(1232L);
+    assertThat(expense.getValue().getTotalAmountMinorValue()).isEqualTo(6160L);
+  }
+
+  @Test
+  void cardPurchaseWithThreeDecimalsIsRefusedNotRounded() {
+    assertThatThrownBy(() -> cardPurchaseController.createCardPurchase(authorizationHeader(), new CreateCardPurchaseRequest(
+        LocalDate.of(2026, 8, 17), "Taxi", "Ali", "1234", "card-3d", new java.math.BigDecimal("61.605"),
+        java.math.BigDecimal.ZERO, "5800", "2890")))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("at most two decimals");
+    verify(cardPurchaseRepository, never()).save(any(CardPurchase.class));
+  }
+
+  @Test
+  void bookCardPurchaseStopsWhenMinorShadowContradictsAmount() {
     CardPurchase purchase = new CardPurchase(
         LocalDate.of(2026, 8, 17), "Adobe", "Ali", "1234", "card-ore", 125, 25, "5420", "2890");
     org.springframework.test.util.ReflectionTestUtils.setField(purchase, "totalAmountMinor", 12_501L);
     when(cardPurchaseRepository.findById(2L)).thenReturn(Optional.of(purchase));
 
     assertThatThrownBy(() -> cardPurchaseController.bookCardPurchaseAsExpense(authorizationHeader(), 2L))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("kortköpets totalbelopp")
-        .hasMessageContaining("ören");
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(409))
+        .hasMessageContaining("contradicting kronor and ore");
 
     verify(expenseRepository, never()).save(any(Expense.class));
     verify(accountingService, never()).createExpenseEntries(any(Expense.class));

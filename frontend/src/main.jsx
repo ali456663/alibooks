@@ -5949,8 +5949,8 @@ function App() {
     setCardPurchaseMessage("");
     setError("");
 
-    const totalAmount = parseWholeSekInput(cardPurchaseTotalAmount);
-    const vatAmount = parseWholeSekInput(cardPurchaseVatAmount);
+    const totalMinor = parseOreInput(cardPurchaseTotalAmount);
+    const vatMinor = parseOreInput(cardPurchaseVatAmount);
 
     if (!cardPurchaseDate) {
       setCardPurchaseMessage(language === "sv" ? "Valj kopdatum." : "Choose purchase date.");
@@ -5960,8 +5960,10 @@ function App() {
       setCardPurchaseMessage(language === "sv" ? "Skriv butik/leverantor." : "Enter merchant/supplier.");
       return;
     }
-    if (totalAmount === null || vatAmount === null || totalAmount <= 0 || vatAmount < 0 || vatAmount > totalAmount) {
-      setCardPurchaseMessage(language === "sv" ? "Kontrollera totalbelopp och moms." : "Check total amount and VAT.");
+    if (totalMinor === null || vatMinor === null || totalMinor <= 0 || vatMinor < 0 || vatMinor > totalMinor) {
+      setCardPurchaseMessage(language === "sv"
+        ? "Kontrollera totalbelopp och moms (hogst tva decimaler)."
+        : "Check total amount and VAT (at most two decimals).");
       return;
     }
 
@@ -5977,8 +5979,8 @@ function App() {
         cardHolder: cardPurchaseCardHolder,
         cardLast4: cardPurchaseLast4,
         reference: cardPurchaseReference,
-        totalAmount,
-        vatAmount,
+        totalAmount: totalMinor / 100,
+        vatAmount: vatMinor / 100,
         category: cardPurchaseCategory,
         clearingAccount: "2890"
       })
@@ -14529,7 +14531,7 @@ function App() {
   const stripePayoutNetTotal = stripePayouts.reduce((sum, payout) => sum + (payout.netAmount || 0), 0);
   const cardPurchaseOpenRows = cardPurchases.filter((purchase) => purchase.status !== "booked");
   const cardPurchaseBookedRows = cardPurchases.filter((purchase) => purchase.status === "booked");
-  const cardPurchaseOpenTotal = cardPurchaseOpenRows.reduce((sum, purchase) => sum + (purchase.totalAmount || 0), 0);
+  const cardPurchaseOpenTotal = addMoney(...cardPurchaseOpenRows.map((purchase) => purchase.totalAmount || 0));
   const cardClearingEntries = journalEntries.filter((entry) => entry.accountNumber === "2890");
   const cardClearingBalance = cardClearingEntries.reduce((sum, entry) => addMoney(sum, entry.credit || 0, -(entry.debit || 0)), 0);
   const bankReconciliationBookedRows = bankReconciliationHistory.filter((entry) => entry.status === "booked");
@@ -26582,7 +26584,7 @@ function App() {
       status: "warning",
       priorityLabel: "P2",
       title: purchase.merchantName || (language === "sv" ? "Kortkop" : "Card purchase"),
-      detail: `${purchase.purchaseDate || "-"} - ${purchase.totalAmount || 0} SEK${purchase.reference ? ` - ${purchase.reference}` : ""}`,
+      detail: `${purchase.purchaseDate || "-"} - ${formatKronor(purchase.totalAmount || 0, language)}${purchase.reference ? ` - ${purchase.reference}` : ""}`,
       actionLabel: language === "sv" ? "Attestera" : "Approve",
       action: () => setActiveView("payments")
     })),
@@ -36736,7 +36738,7 @@ function App() {
               </article>
               <article>
                 <span>{language === "sv" ? "Obokfort kortbelopp" : "Unbooked card amount"}</span>
-                <strong>{cardPurchaseOpenTotal} SEK</strong>
+                <strong>{formatKronor(cardPurchaseOpenTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Bokforda kortkop" : "Booked card purchases"}</span>
@@ -36786,7 +36788,8 @@ function App() {
                 {language === "sv" ? "Totalt inkl. moms" : "Total incl. VAT"}
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
+                  step="0.01"
                   value={cardPurchaseTotalAmount}
                   onChange={(event) => setCardPurchaseTotalAmount(event.target.value)}
                   placeholder="125"
@@ -36797,6 +36800,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={cardPurchaseVatAmount}
                   onChange={(event) => setCardPurchaseVatAmount(event.target.value)}
                   placeholder="25"
@@ -36842,8 +36846,8 @@ function App() {
                     </div>
                     <div>
                       <span>{language === "sv" ? "Kort" : "Card"}: {purchase.cardLast4 ? `**** ${purchase.cardLast4}` : "-"}</span>
-                      <span>{language === "sv" ? "Moms" : "VAT"}: {purchase.vatAmount || 0} SEK</span>
-                      <strong>{purchase.totalAmount || 0} SEK</strong>
+                      <span>{language === "sv" ? "Moms" : "VAT"}: {formatKronor(purchase.vatAmount || 0, language)}</span>
+                      <strong>{formatKronor(purchase.totalAmount || 0, language)}</strong>
                     </div>
                     <div className="button-row">
                       <span className={purchase.status === "booked" ? "status" : "warning-text"}>

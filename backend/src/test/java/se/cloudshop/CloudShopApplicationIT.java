@@ -97,6 +97,7 @@ class CloudShopApplicationIT {
   @Autowired JdbcTemplate jdbc;
   @Autowired OrderController invoices;
   @Autowired ExpenseController expenses;
+  @Autowired se.cloudshop.card.CardPurchaseController cardPurchaseController;
   @Autowired OrderRepository orders;
   @Autowired ProductRepository products;
   @Autowired JournalEntryRepository journal;
@@ -1685,6 +1686,32 @@ class CloudShopApplicationIT {
     assertThatThrownBy(() -> supplierController.updateSupplierInvoiceStatus(authorization, invoice.getId(),
         new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.now(), new BigDecimal("1.001"), "BANK-3D")))
         .hasMessageContaining("at most two decimals");
+  }
+
+  @Test
+  void cardPurchaseWithOreIsStoredAndBookedExactlyInTheDatabase() {
+    var purchase = cardPurchaseController.createCardPurchase(authorization, new se.cloudshop.card.CreateCardPurchaseRequest(
+        LocalDate.now(), "Taxi ore", "Ali", "1234", "CARD-ORE", new BigDecimal("61.60"), new BigDecimal("12.32"), "5800", "2890"));
+    var stored = jdbc.queryForMap("SELECT total_amount, vat_amount, net_amount, total_amount_minor FROM card_purchases WHERE id = ?",
+        purchase.getId());
+    assertThat((BigDecimal) stored.get("total_amount")).isEqualByComparingTo("61.60");
+    assertThat((BigDecimal) stored.get("net_amount")).isEqualByComparingTo("49.28");
+    assertThat(((Number) stored.get("total_amount_minor")).longValue()).isEqualTo(6_160L);
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'card_purchases' "
+        + "AND column_name = 'total_amount'", String.class)).isEqualTo("numeric:19:2");
+
+    var booked = cardPurchaseController.bookCardPurchaseAsExpense(authorization, purchase.getId());
+    assertThat(booked.getStatus()).isEqualTo("booked");
+    assertThat(jdbc.queryForObject("SELECT total_amount_minor FROM expenses WHERE id = ?", Long.class,
+        booked.getBookedExpenseId())).isEqualTo(6_160L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '2890'",
+        Long.class, booked.getBookedExpenseId())).isEqualTo(6_160L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '2641'",
+        Long.class, booked.getBookedExpenseId())).isEqualTo(1_232L);
+
+    assertThatThrownBy(() -> jdbc.update("UPDATE card_purchases SET total_amount_minor = 6161 WHERE id = ?", purchase.getId()))
+        .hasMessageContaining("Invalid operational money values");
   }
 
   @Test

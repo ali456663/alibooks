@@ -22,7 +22,7 @@ stoppa de rapporter som annu raknar i hela kronor.
 | 1c | Ovriga rapporter i `AccountingService` (verifikationskontroll, journalintegritet, SIE, redovisningspaket, arkiv, bokslutsforhandsvisning) raknar i `long` oren. | Klart pa branch `feat/ore-steg1c-rapporter` for alla journalbaserade rapporter. Momsrapporten (gammal) och reskontra/bank foljer med steg 3 och 4. |
 | 2 | Journalens karna: `debit`/`credit` blir `numeric(19,2)`, `JournalEntry` far orebaserade konstruktorer och verifieraren tillater oren kolumnvis for `journal_entries`. | Klart pa branch `feat/ore-steg2-journalkarna`. En verifikation med oren sparas, balanseras och lases efter restore. |
 | 3 | Skrivfloden ett i taget, med tester per flode: kvitton/kostnader, leverantorsfakturor och betalningar, kundfakturor/kredit/betalning/aterbetalning, Stripe, bankimport, manuella verifikat/IB/rattelser, momsavrakning, arsbokslut. | Klart pa branch `feat/ore-steg3-skrivfloden` for alla floden i `AccountingService`. Bankimporten och SIE-importen tar fortfarande hela kronor; de foljer med steg 4. Konto 3740 och avrundningsregeln for momsdeklarationen ska bekraftas av redovisningskonsult. |
-| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`), leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) och bankrader, bankimport av kostnader och bankavstamning (`feat/ore-steg4-bankavstamning`) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, kortkop, produkter och SIE-import. Samma monster per dokument, se nedan. |
+| 4 | Affarsdokument och API: belopp i fakturor, kostnader, leverantorsfakturor och betalningar lagras och tas emot i oren; frontendens inmatning tar decimaler. | Paborjat: kostnader (kvitton, `feat/ore-steg4-kostnader`), leverantorsfakturor med betalningar (`feat/ore-steg4-leverantorer`) bankrader, bankimport av kostnader och bankavstamning (`feat/ore-steg4-bankavstamning`) samt kortkop (`feat/ore-steg4-kortkop`) ar klara. Kvar: kundfakturor/kredit, kundbetalningar, produkter och SIE-import. Samma monster per dokument, se nedan. |
 | 5 | Overgang: `API_MINOR_UNIT_AUTHORITATIVE`, sju dygns felfria nattkontroller, restore-repetition, uppdaterad dokumentation och granskning av redovisningskonsult. | Checklistan nedan ar skriven. Kan inte klarmarkeras forran steg 4 ar klart och sju dygn har gatt i produktion; `readyForAuthoritativeCutover` ar `false` tills dess. |
 
 ## Regler som maste galla i alla steg
@@ -436,6 +436,24 @@ ar lost i avsnittet "Steg 4: bankrader och bankavstamning" nedan.
   oren" svarar nu 200 med de verkliga blockerarna. I webblasaren lastes en
   bank-CSV med -61,60 in; kostnaden bokfordes som 49,28 + 12,32 och bankraden
   lankades.
+
+## Steg 4: kortkop
+
+- `card_purchases` (netto, moms, total) ar `numeric(19,2)` med exakta
+  oreskuggor (ledgernyckel `card-numeric-v1`, decimalvakt i databasen).
+- `POST /card-purchases` tar `totalAmount`/`vatAmount` med hogst tva
+  decimaler (400 annars). Netto ar total minus moms i oren.
+- Bokforing av kortkop som kostnad gar via `Expense.ofMinor` utan
+  avrundning; det tidigare stoppet "innehaller oren" ar borta. Ett kortkop dar
+  skugga och belopp motsager varandra stoppas med 409.
+- Formularet tar decimaler (`parseOreInput`), summor och belopp visas med
+  `formatKronor`.
+
+Verifierat 2026-12-05: alla enhetstester, 359 databastester och alla
+frontendkontroller grona. Databastest: kortkop 61,60 (moms 12,32) lagras
+exakt, bokfors med 2890 kredit 61,60 och 2641 debet 12,32, databasvakten
+nekar en felaktig skugga. Mot utvecklingsdatabasen skapades och bokfordes
+samma kortkop via API:t och periodkontrollen svarar 200.
 
 ## Steg 5: overgang (checklista)
 

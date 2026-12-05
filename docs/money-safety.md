@@ -641,3 +641,9 @@ periodlasningens bankkontroll raknar i oren och redovisar exakta kronor. En
 bankrad dar skugga och belopp motsager varandra stoppas med 409. Kostnader
 fran bankrader delas i netto och moms bara nar delningen ar exakt pa oret.
 Kundbetalningar med oren nekas tills kundfakturorna lagras i oren.
+
+## Kortkop lagras i oren (2026-12-05)
+
+`card_purchases` ar `numeric(19,2)` med exakta oreskuggor (`card-numeric-v1`).
+API och formular tar hogst tva decimaler; bokforingen som kostnad ar exakt i
+oren. Ett kortkop dar skugga och belopp motsager varandra stoppas med 409.
