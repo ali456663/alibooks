@@ -518,6 +518,41 @@ class SupplierControllerTest {
     verify(accountingService, never()).createSupplierInvoiceCancellationEntries(any(SupplierInvoice.class), any());
   }
 
+  @Test
+  void createSupplierInvoiceAcceptsExactMinorUnitsAndBooksExactOre() {
+    Supplier supplier = new Supplier("Adobe", "invoice@example.com", "556000-0000", "", "Bankgiro 123-4567");
+    setSupplierId(supplier, 5L);
+    when(supplierRepository.findById(5L)).thenReturn(Optional.of(supplier));
+    when(supplierInvoiceRepository.existsBySupplier_IdAndReferenceIgnoreCase(5L, "OCR-ORE-1")).thenReturn(false);
+    when(supplierInvoiceRepository.save(any(SupplierInvoice.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+    SupplierInvoice created = supplierController.createSupplierInvoice(
+        "Bearer " + authHeaderToken(),
+        new CreateSupplierInvoiceRequest(
+            5L,
+            LocalDate.of(2026, 7, 1),
+            LocalDate.of(2026, 7, 31),
+            "Adobe Creative Cloud",
+            "OCR-ORE-1",
+            0,
+            0,
+            "5420",
+            false,
+            "",
+            "",
+            "",
+            125050L,
+            25010L
+        )
+    );
+
+    assertThat(created.getTotalAmountMinor()).isEqualTo(125050L);
+    assertThat(created.getVatAmountMinor()).isEqualTo(25010L);
+    assertThat(created.getNetAmountMinor()).isEqualTo(100040L);
+    assertThat(created.getRemainingAmountMinor()).isEqualTo(125050L);
+    verify(accountingService).createSupplierInvoiceEntries(created);
+  }
+
   private String authHeaderToken() {
     return new JwtService("test_secret").createToken("ali@example.com");
   }

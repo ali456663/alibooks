@@ -1146,3 +1146,13 @@ ALTER TABLE expenses ALTER COLUMN vat_amount TYPE numeric(19, 2) USING vat_amoun
 ALTER TABLE expenses ALTER COLUMN total_amount TYPE numeric(19, 2) USING total_amount::numeric(19, 2);
 -- 555
 INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('expenses-minor-v2', 'whole-sek-expenses', 'ore-numeric-expenses') ON CONFLICT (migration_key) DO NOTHING;
+-- 556
+ALTER TABLE supplier_invoices ALTER COLUMN total_amount TYPE numeric(19, 2) USING total_amount::numeric(19, 2);
+-- 557
+ALTER TABLE supplier_invoices ALTER COLUMN vat_amount TYPE numeric(19, 2) USING vat_amount::numeric(19, 2);
+-- 558
+ALTER TABLE supplier_invoices ALTER COLUMN net_amount TYPE numeric(19, 2) USING net_amount::numeric(19, 2);
+-- 559
+ALTER TABLE supplier_invoices ALTER COLUMN paid_amount TYPE numeric(19, 2) USING paid_amount::numeric(19, 2);
+-- 560
+INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) VALUES ('supplier-invoices-minor-v2', 'whole-sek-supplier-invoices', 'ore-numeric-supplier-invoices') ON CONFLICT (migration_key) DO NOTHING;

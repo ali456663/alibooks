@@ -122,3 +122,15 @@ stoppa de rapporter som annu raknar i hela kronor.
   `MoneyMigrationVerifier` tillater exakta oren kolumnvis for `expenses`.
 - Kostnadsformularet i frontend tar emot decimaler (`step="0.01"`) och skickar
   exakta oren via `parseSekInputToMinor`.
+
+## Steg 4b-2: leverantorsfakturor i exakta oren
+
+- `db/migrations/001_startup_schema_patch.sql` och `DatabaseSchemaPatch.java`
+  migrerar `supplier_invoices.total_amount`, `vat_amount`, `net_amount` och
+  `paid_amount` till `numeric(19, 2)` (markor `supplier-invoices-minor-v2`).
+- `SupplierInvoice` (`ofMinor`), `CreateSupplierInvoiceRequest`
+  (`totalAmountMinor`, `vatAmountMinor`) och `SupplierController` sparar och
+  bokfor nu leverantorsfakturor i exakta oren; `MoneyMigrationVerifier` tillater
+  exakta oren kolumnvis for `supplier_invoices`.
+- Leverantorsfakturaformularet i frontend tar emot decimaler (`step="0.01"`)
+  och skickar exakta oren via `parseSekInputToMinor`.

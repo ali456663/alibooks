@@ -13,6 +13,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -37,9 +38,12 @@ public class SupplierInvoice {
   private LocalDate dueDate;
   private String description;
   private String reference;
-  private int totalAmount;
-  private int vatAmount;
-  private int netAmount;
+  @Column(name = "total_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal totalAmount = BigDecimal.ZERO.setScale(2);
+  @Column(name = "vat_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal vatAmount = BigDecimal.ZERO.setScale(2);
+  @Column(name = "net_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal netAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "total_amount_minor")
   private Long totalAmountMinor;
   @Column(name = "vat_amount_minor")
@@ -49,7 +53,8 @@ public class SupplierInvoice {
   private String category;
   private String status;
   private LocalDate paidAt;
-  private int paidAmount;
+  @Column(name = "paid_amount", nullable = false, precision = 19, scale = 2)
+  private BigDecimal paidAmount = BigDecimal.ZERO.setScale(2);
   @Column(name = "paid_amount_minor")
   private Long paidAmountMinor;
   @Column(name = "currency_code", nullable = false, length = 3)
@@ -112,6 +117,27 @@ public class SupplierInvoice {
       String buyerReference,
       String approvalReference
   ) {
+    this(supplier, invoiceDate, dueDate, description, reference,
+        toMinorUnits(totalAmount, "totalAmount"), toMinorUnits(vatAmount, "vatAmount"),
+        category, selfBilling, buyerName, buyerReference, approvalReference, true);
+  }
+
+  private SupplierInvoice(
+      Supplier supplier,
+      LocalDate invoiceDate,
+      LocalDate dueDate,
+      String description,
+      String reference,
+      long totalAmountMinor,
+      long vatAmountMinor,
+      String category,
+      boolean selfBilling,
+      String buyerName,
+      String buyerReference,
+      String approvalReference,
+      boolean minorUnits
+  ) {
+    long netMinor = Math.max(0L, Math.subtractExact(totalAmountMinor, vatAmountMinor));
     this.supplier = supplier;
     this.supplierName = supplier.getName();
     this.supplierEmail = supplier.getEmail();
@@ -120,15 +146,15 @@ public class SupplierInvoice {
     this.dueDate = dueDate;
     this.description = description;
     this.reference = reference;
-    this.totalAmount = totalAmount;
-    this.vatAmount = vatAmount;
-    this.netAmount = Math.max(0, totalAmount - vatAmount);
-    this.totalAmountMinor = toMinorUnits(this.totalAmount, "totalAmount");
-    this.vatAmountMinor = toMinorUnits(this.vatAmount, "vatAmount");
-    this.netAmountMinor = toMinorUnits(this.netAmount, "netAmount");
+    this.totalAmount = BigDecimal.valueOf(totalAmountMinor, 2);
+    this.vatAmount = BigDecimal.valueOf(vatAmountMinor, 2);
+    this.netAmount = BigDecimal.valueOf(netMinor, 2);
+    this.totalAmountMinor = totalAmountMinor;
+    this.vatAmountMinor = vatAmountMinor;
+    this.netAmountMinor = netMinor;
     this.category = category;
     this.status = "unpaid";
-    this.paidAmount = 0;
+    this.paidAmount = BigDecimal.ZERO.setScale(2);
     this.paidAmountMinor = 0L;
     this.paymentReference = "";
     this.paymentHistory = "";
@@ -137,6 +163,24 @@ public class SupplierInvoice {
     this.buyerReference = clean(buyerReference);
     this.approvalReference = clean(approvalReference);
     this.createdAt = Instant.now();
+  }
+
+  public static SupplierInvoice ofMinor(
+      Supplier supplier,
+      LocalDate invoiceDate,
+      LocalDate dueDate,
+      String description,
+      String reference,
+      long totalAmountMinor,
+      long vatAmountMinor,
+      String category,
+      boolean selfBilling,
+      String buyerName,
+      String buyerReference,
+      String approvalReference
+  ) {
+    return new SupplierInvoice(supplier, invoiceDate, dueDate, description, reference,
+        totalAmountMinor, vatAmountMinor, category, selfBilling, buyerName, buyerReference, approvalReference, true);
   }
 
   public Long getId() {
@@ -176,15 +220,15 @@ public class SupplierInvoice {
   }
 
   public int getTotalAmount() {
-    return totalAmount;
+    return totalAmount == null ? 0 : totalAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public int getVatAmount() {
-    return vatAmount;
+    return vatAmount == null ? 0 : vatAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public int getNetAmount() {
-    return netAmount;
+    return netAmount == null ? 0 : netAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public Long getTotalAmountMinor() {
@@ -212,7 +256,7 @@ public class SupplierInvoice {
   }
 
   public int getPaidAmount() {
-    return paidAmount;
+    return paidAmount == null ? 0 : paidAmount.divideToIntegralValue(BigDecimal.ONE).intValueExact();
   }
 
   public Long getPaidAmountMinor() {
@@ -224,7 +268,7 @@ public class SupplierInvoice {
   }
 
   public int getRemainingAmount() {
-    return wholeKrona(getRemainingAmountMinor(), "remainingAmount");
+    return Math.toIntExact(getRemainingAmountMinor() / 100L);
   }
 
   @com.fasterxml.jackson.annotation.JsonIgnore
@@ -291,7 +335,7 @@ public class SupplierInvoice {
       throw new IllegalArgumentException("Supplier payment conflicts with invoice status or remaining amount.");
     }
     this.paidAmountMinor = newPaidAmountMinor;
-    this.paidAmount = wholeKrona(newPaidAmountMinor, "paidAmount");
+    this.paidAmount = BigDecimal.valueOf(newPaidAmountMinor, 2);
     this.paymentReference = reference == null ? "" : reference.trim();
     this.paidAt = paymentDate;
     this.status = getRemainingAmountMinor() == 0 ? "paid" : "partial";
@@ -361,6 +405,14 @@ public class SupplierInvoice {
     return reference == null ? "" : reference.trim().toLowerCase();
   }
 
+  private static long toMinorUnits(BigDecimal amount, String field) {
+    try {
+      return amount.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      throw new IllegalArgumentException("Supplier invoice " + field + " is outside the supported money range.", exception);
+    }
+  }
+
   private static long toMinorUnits(int amount, String field) {
     try {
       return Math.multiplyExact((long) amount, 100L);
@@ -388,7 +440,7 @@ public class SupplierInvoice {
     return minorValue(paidAmountMinor, paidAmount, "paidAmount");
   }
 
-  private static long minorValue(Long shadow, int legacy, String field) {
+  private static long minorValue(Long shadow, BigDecimal legacy, String field) {
     return shadow == null ? toMinorUnits(legacy, field) : shadow;
   }
 

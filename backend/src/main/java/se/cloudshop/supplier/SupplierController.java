@@ -113,7 +113,9 @@ public class SupplierController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Description is required.");
     }
 
-    if (request.totalAmount() <= 0 || request.vatAmount() < 0 || request.vatAmount() > request.totalAmount()) {
+    long totalMinor = request.resolvedTotalAmountMinor();
+    long vatMinor = request.resolvedVatAmountMinor();
+    if (totalMinor <= 0L || vatMinor < 0L || vatMinor > totalMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Check total amount and VAT.");
     }
 
@@ -146,14 +148,14 @@ public class SupplierController {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Supplier invoice reference already exists for this supplier.");
     }
 
-    SupplierInvoice invoice = supplierInvoiceRepository.save(new SupplierInvoice(
+    SupplierInvoice invoice = supplierInvoiceRepository.save(SupplierInvoice.ofMinor(
         supplier,
         invoiceDate,
         dueDate,
         request.description().trim(),
         reference,
-        request.totalAmount(),
-        request.vatAmount(),
+        totalMinor,
+        vatMinor,
         request.category() == null || request.category().isBlank() ? "5420" : request.category(),
         selfBilling,
         buyerName,
@@ -163,7 +165,7 @@ public class SupplierController {
 
     accountingService.createSupplierInvoiceEntries(invoice);
     auditService.record("supplier_invoice", "supplier_invoice", invoice.getId(), "created", invoice.getReference(), selfBilling ? "Self-billing supplier invoice created" : "Supplier invoice created",
-        accountingWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "leverantörsfakturans totalbelopp"), authorizationHeader);
+        Math.toIntExact(invoice.getTotalAmountMinor() / 100L), authorizationHeader);
     return invoice;
   }
 

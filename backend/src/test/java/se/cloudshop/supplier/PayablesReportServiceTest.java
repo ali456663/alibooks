@@ -50,7 +50,7 @@ class PayablesReportServiceTest {
   @Test
   void refusesLegacyPaidAmountWithoutDatedHistory() {
     SupplierInvoice invoice = invoice(1L, supplier("Test"), LocalDate.of(2026, 7, 10), 1250, 250, "partial");
-    setField(invoice, "paidAmount", 500);
+    setField(invoice, "paidAmount", new java.math.BigDecimal("500.00"));
     when(supplierInvoiceRepository.findAll()).thenReturn(List.of(invoice));
     org.assertj.core.api.Assertions.assertThatThrownBy(() -> payablesReportService.createAgingReport(LocalDate.of(2026, 7, 10)))
         .isInstanceOf(se.cloudshop.accounting.SettlementSnapshot.HistoryIncomplete.class);

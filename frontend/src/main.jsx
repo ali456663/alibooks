@@ -3920,8 +3920,8 @@ function App() {
     setError("");
 
     const supplier = suppliers.find((item) => String(item.id) === String(supplierInvoiceSupplierId));
-    const totalAmount = parseWholeSekInput(supplierInvoiceTotalAmount);
-    const vatAmount = parseWholeSekInput(supplierInvoiceVatAmount);
+    const totalAmountMinor = parseSekInputToMinor(supplierInvoiceTotalAmount);
+    const vatAmountMinor = String(supplierInvoiceVatAmount ?? "").trim() === "" ? 0 : parseSekInputToMinor(supplierInvoiceVatAmount);
 
     if (!supplier) {
       setSupplierMessage(language === "sv" ? "Valj leverantor." : "Choose supplier.");
@@ -3943,10 +3943,12 @@ function App() {
       return;
     }
 
-    if (totalAmount === null || vatAmount === null || totalAmount <= 0 || vatAmount < 0 || vatAmount > totalAmount) {
-      setSupplierMessage(language === "sv" ? "Kontrollera totalbelopp och moms." : "Check total amount and VAT.");
+    if (totalAmountMinor === null || vatAmountMinor === null || totalAmountMinor <= 0 || vatAmountMinor < 0 || vatAmountMinor > totalAmountMinor) {
+      setSupplierMessage(language === "sv" ? "Kontrollera totalbelopp och moms (hogst tva decimaler)." : "Check total amount and VAT (max two decimals).");
       return;
     }
+    const totalAmount = Math.trunc(totalAmountMinor / 100);
+    const vatAmount = Math.trunc(vatAmountMinor / 100);
 
     if (supplierInvoiceSelfBilling && supplierInvoiceBuyerName.trim().length < 2) {
       setSupplierMessage(language === "sv" ? "Skriv koparens namn for sjalvfakturan." : "Enter the buyer name for the self-billing invoice.");
@@ -3966,6 +3968,8 @@ function App() {
       reference: supplierInvoiceReference.trim(),
       totalAmount,
       vatAmount,
+      totalAmountMinor,
+      vatAmountMinor,
       category: supplierInvoiceCategory,
       selfBilling: supplierInvoiceSelfBilling,
       buyerName: supplierInvoiceSelfBilling ? supplierInvoiceBuyerName.trim() : "",
@@ -31388,11 +31392,11 @@ function App() {
                 </label>
                 <label>
                   {t.total}
-                  <input type="number" value={supplierInvoiceTotalAmount} onChange={(event) => setSupplierInvoiceTotalAmount(event.target.value)} placeholder="1250" />
+                  <input type="number" step="0.01" min="0.01" value={supplierInvoiceTotalAmount} onChange={(event) => setSupplierInvoiceTotalAmount(event.target.value)} placeholder="1250.50" />
                 </label>
                 <label>
                   {t.vat}
-                  <input type="number" value={supplierInvoiceVatAmount} onChange={(event) => setSupplierInvoiceVatAmount(event.target.value)} placeholder="250" />
+                  <input type="number" step="0.01" min="0" value={supplierInvoiceVatAmount} onChange={(event) => setSupplierInvoiceVatAmount(event.target.value)} placeholder="250.10" />
                 </label>
                 <label>
                   {t.category}
