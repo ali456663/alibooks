@@ -53,7 +53,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new RequiredTrigger("card_purchases", "card_purchases_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("card_purchases", "a_card_purchases_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("stripe_payouts", "stripe_payouts_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("stripe_payouts", "a_stripe_payouts_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("stripe_payouts", "a_stripe_payouts_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("bank_reconciliation_entries", "bank_reconciliation_entries_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("bank_reconciliation_entries", "a_bank_reconciliation_entries_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("vat_filings", "vat_filings_money_shadow_sync", "sync_money_shadow_fields"),
@@ -96,9 +96,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new MoneyColumn("card_purchases", "net_amount", "net_amount_minor", true),
       new MoneyColumn("card_purchases", "vat_amount", "vat_amount_minor", true),
       new MoneyColumn("card_purchases", "total_amount", "total_amount_minor", true),
-      new MoneyColumn("stripe_payouts", "gross_amount", "gross_amount_minor"),
-      new MoneyColumn("stripe_payouts", "fee_amount", "fee_amount_minor"),
-      new MoneyColumn("stripe_payouts", "net_amount", "net_amount_minor"),
+      new MoneyColumn("stripe_payouts", "gross_amount", "gross_amount_minor", true),
+      new MoneyColumn("stripe_payouts", "fee_amount", "fee_amount_minor", true),
+      new MoneyColumn("stripe_payouts", "net_amount", "net_amount_minor", true),
       new MoneyColumn("bank_reconciliation_entries", "amount", "amount_minor", true),
       new MoneyColumn("vat_filings", "output_vat", "output_vat_minor"),
       new MoneyColumn("vat_filings", "input_vat", "input_vat_minor"),
@@ -125,6 +125,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new NumericTable("customer_orders", List.of("ordinary_price", "discount_amount", "net_amount", "vat_amount", "total_amount", "paid_amount", "refunded_amount")),
       new NumericTable("invoice_payments", List.of("amount")),
       new NumericTable("owner_transactions", List.of("amount")),
+      new NumericTable("stripe_payouts", List.of("gross_amount", "fee_amount", "net_amount")),
       new NumericTable("bank_reconciliation_entries", List.of("amount")));
   private static final List<String> REQUIRED_CHECK_NAMES = requiredCheckNames();
 
@@ -492,7 +493,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'invoice-numeric-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'owner-numeric-v1')",
+            + "WHERE migration_key = 'owner-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'stripe-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -659,6 +662,8 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "WHERE migration_key = 'invoice-numeric-v1') "
               + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
               + "WHERE migration_key = 'owner-numeric-v1') "
+              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+              + "WHERE migration_key = 'stripe-numeric-v1') "
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {

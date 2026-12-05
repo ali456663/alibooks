@@ -1,5 +1,7 @@
 package se.cloudshop.accounting;
 
+import se.cloudshop.money.RequestMoney;
+
 import java.math.BigDecimal;
 import static se.cloudshop.accounting.ReportAmounts.reportAmount;
 
@@ -267,22 +269,28 @@ public class AccountingService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe payout reference is already booked.");
     }
 
-    if (request.grossAmount() <= 0) {
+    long grossMinor = RequestMoney.minor(request.grossAmount(), "Stripe gross amount");
+    long feeMinor = RequestMoney.minor(request.feeAmount(), "Stripe fee");
+    if (grossMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe gross amount must be greater than zero.");
     }
 
-    if (request.feeAmount() < 0) {
+    if (feeMinor < 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe fee cannot be negative.");
     }
 
-    if (request.feeAmount() >= request.grossAmount()) {
+    if (feeMinor >= grossMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe fee must be less than gross amount.");
+    }
+
+    if (grossMinor > Integer.MAX_VALUE * 100L) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Stripe gross amount exceeds the supported range.");
     }
 
     LocalDate voucherDate = request.payoutDate();
     requireUnlockedAccountingDate(voucherDate);
 
-    int netPayout = request.grossAmount() - request.feeAmount();
+    long netMinor = grossMinor - feeMinor;
     String description = "Stripe payout";
     if (!reference.isBlank()) {
       description += " " + reference;
@@ -291,24 +299,24 @@ public class AccountingService {
     String voucherNumber = voucherNumberService.nextVoucherNumber("SU");
     Account bank = account("1930");
     Account stripeReceivable = account("1580");
-    Account bankFees = request.feeAmount() > 0 ? account("6570") : null;
+    Account bankFees = feeMinor > 0 ? account("6570") : null;
     List<JournalEntry> entries = new ArrayList<>();
 
-    entries.add(book(null, null, null, bank, voucherNumber, OreMath.kronorToMinor(netPayout), 0, description, voucherDate));
+    entries.add(book(null, null, null, bank, voucherNumber, netMinor, 0, description, voucherDate));
 
-    if (request.feeAmount() > 0) {
-      entries.add(book(null, null, null, bankFees, voucherNumber, OreMath.kronorToMinor(request.feeAmount()), 0,
+    if (feeMinor > 0) {
+      entries.add(book(null, null, null, bankFees, voucherNumber, feeMinor, 0,
           description + " fee", voucherDate));
     }
 
-    entries.add(book(null, null, null, stripeReceivable, voucherNumber, 0, OreMath.kronorToMinor(request.grossAmount()),
+    entries.add(book(null, null, null, stripeReceivable, voucherNumber, 0, grossMinor,
         description, voucherDate));
 
     try {
-      stripePayoutRepository.saveAndFlush(new StripePayout(
+      stripePayoutRepository.saveAndFlush(StripePayout.ofMinor(
           voucherDate,
-          request.grossAmount(),
-          request.feeAmount(),
+          grossMinor,
+          feeMinor,
           reference,
           voucherNumber
       ));

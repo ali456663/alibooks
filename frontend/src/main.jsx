@@ -6741,8 +6741,9 @@ function App() {
     setError("");
     setStripePayoutMessage("");
 
-    const grossAmount = Number(stripePayoutGrossAmount);
-    const feeAmount = Number(stripePayoutFeeAmount || 0);
+    // Exact ore from the input; a third decimal is refused, never rounded.
+    const grossMinor = parseOreInput(stripePayoutGrossAmount);
+    const feeMinor = parseOreInput(stripePayoutFeeAmount || "");
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(stripePayoutDate)) {
       setError(language === "sv" ? "Utbetalningsdatum maste vara YYYY-MM-DD." : "Payout date must be YYYY-MM-DD.");
@@ -6754,17 +6755,25 @@ function App() {
       return;
     }
 
-    if (!Number.isFinite(grossAmount) || grossAmount <= 0) {
+    if (grossMinor === null || feeMinor === null) {
+      setError(language === "sv" ? "Ange beloppen i kronor med hogst tva decimaler." : "Enter the amounts in SEK with at most two decimals.");
+      return;
+    }
+    const grossAmount = grossMinor / 100;
+    const feeAmount = feeMinor / 100;
+    const netAmount = (grossMinor - feeMinor) / 100;
+
+    if (grossMinor <= 0) {
       setError(language === "sv" ? "Bruttobelopp fran Stripe maste vara storre an 0." : "Stripe gross amount must be greater than 0.");
       return;
     }
 
-    if (!Number.isFinite(feeAmount) || feeAmount < 0) {
+    if (feeMinor < 0) {
       setError(language === "sv" ? "Stripe-avgift kan inte vara negativ." : "Stripe fee cannot be negative.");
       return;
     }
 
-    if (feeAmount > grossAmount) {
+    if (feeMinor >= grossMinor) {
       setError(language === "sv" ? "Stripe-avgift kan inte vara storre an bruttobeloppet." : "Stripe fee cannot be greater than the gross amount.");
       return;
     }
@@ -6791,8 +6800,8 @@ function App() {
 
     setStripePayoutMessage(
       language === "sv"
-        ? `Stripe-utbetalning bokford: ${grossAmount - feeAmount} SEK till bank och ${feeAmount} SEK avgift.`
-        : `Stripe payout booked: ${grossAmount - feeAmount} SEK to bank and ${feeAmount} SEK fee.`
+        ? `Stripe-utbetalning bokford: ${formatKronor(netAmount)} till bank och ${formatKronor(feeAmount)} avgift.`
+        : `Stripe payout booked: ${formatKronor(netAmount)} to bank and ${formatKronor(feeAmount)} fee.`
     );
     setStripePayoutGrossAmount("");
     setStripePayoutFeeAmount("");
@@ -14551,9 +14560,9 @@ function App() {
   );
   const stripeWebsiteSaleTotal = stripeWebsiteSaleEntries.reduce((sum, entry) => addMoney(sum, entry.debit || 0), 0);
   const stripeReceivableBalance = stripeReceivableEntries.reduce((sum, entry) => addMoney(sum, entry.debit || 0, -(entry.credit || 0)), 0);
-  const stripePayoutGrossTotal = stripePayouts.reduce((sum, payout) => sum + (payout.grossAmount || 0), 0);
-  const stripePayoutFeeTotal = stripePayouts.reduce((sum, payout) => sum + (payout.feeAmount || 0), 0);
-  const stripePayoutNetTotal = stripePayouts.reduce((sum, payout) => sum + (payout.netAmount || 0), 0);
+  const stripePayoutGrossTotal = stripePayouts.reduce((sum, payout) => addMoney(sum, payout.grossAmount || 0), 0);
+  const stripePayoutFeeTotal = stripePayouts.reduce((sum, payout) => addMoney(sum, payout.feeAmount || 0), 0);
+  const stripePayoutNetTotal = stripePayouts.reduce((sum, payout) => addMoney(sum, payout.netAmount || 0), 0);
   const cardPurchaseOpenRows = cardPurchases.filter((purchase) => purchase.status !== "booked");
   const cardPurchaseBookedRows = cardPurchases.filter((purchase) => purchase.status === "booked");
   const cardPurchaseOpenTotal = addMoney(...cardPurchaseOpenRows.map((purchase) => purchase.totalAmount || 0));
@@ -36663,6 +36672,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={stripePayoutGrossAmount}
                   onChange={(event) => setStripePayoutGrossAmount(event.target.value)}
                   placeholder="1000"
@@ -36673,6 +36683,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={stripePayoutFeeAmount}
                   onChange={(event) => setStripePayoutFeeAmount(event.target.value)}
                   placeholder="29"
@@ -36691,8 +36702,8 @@ function App() {
             <div className="button-row">
               <span className="status">
                 {language === "sv"
-                  ? `Netto till bank: ${Math.max(Number(stripePayoutGrossAmount || 0) - Number(stripePayoutFeeAmount || 0), 0)} SEK`
-                  : `Net to bank: ${Math.max(Number(stripePayoutGrossAmount || 0) - Number(stripePayoutFeeAmount || 0), 0)} SEK`}
+                  ? `Netto till bank: ${formatKronor(Math.max(((parseOreInput(stripePayoutGrossAmount) || 0) - (parseOreInput(stripePayoutFeeAmount) || 0)) / 100, 0))}`
+                  : `Net to bank: ${formatKronor(Math.max(((parseOreInput(stripePayoutGrossAmount) || 0) - (parseOreInput(stripePayoutFeeAmount) || 0)) / 100, 0))}`}
               </span>
               <button type="button" className="primary-small-button" onClick={createStripePayout}>
                 {language === "sv" ? "Bokfor Stripe-utbetalning" : "Book Stripe payout"}

@@ -487,6 +487,36 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void stripePayoutWithOreIsStoredAndBookedExactly() {
+    var booked = http.postForEntity("/journal-entries/stripe-payout", jsonRequest("{\"payoutDate\":\""
+        + LocalDate.now() + "\",\"grossAmount\":1000.50,\"feeAmount\":29.37,\"reference\":\"po_ore_1\"}"), String.class);
+    assertThat(booked.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+    assertThat(jdbc.queryForMap("SELECT gross_amount, fee_amount, net_amount, gross_amount_minor, fee_amount_minor, "
+        + "net_amount_minor FROM stripe_payouts WHERE reference = 'po_ore_1'"))
+        .containsEntry("gross_amount", new java.math.BigDecimal("1000.50"))
+        .containsEntry("fee_amount", new java.math.BigDecimal("29.37"))
+        .containsEntry("net_amount", new java.math.BigDecimal("971.13"))
+        .containsEntry("gross_amount_minor", 100050L)
+        .containsEntry("fee_amount_minor", 2937L)
+        .containsEntry("net_amount_minor", 97113L);
+    String voucher = jdbc.queryForObject("SELECT voucher_number FROM stripe_payouts WHERE reference = 'po_ore_1'", String.class);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE voucher_number = ? AND account_number = '1930'",
+        Long.class, voucher)).isEqualTo(97113L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE voucher_number = ? AND account_number = '6570'",
+        Long.class, voucher)).isEqualTo(2937L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE voucher_number = ? AND account_number = '1580'",
+        Long.class, voucher)).isEqualTo(100050L);
+
+    var tooPrecise = http.postForEntity("/journal-entries/stripe-payout", jsonRequest("{\"payoutDate\":\""
+        + LocalDate.now() + "\",\"grossAmount\":10.005,\"feeAmount\":0,\"reference\":\"po_ore_2\"}"), String.class);
+    assertThat(tooPrecise.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM stripe_payouts WHERE reference = 'po_ore_2'", Long.class)).isZero();
+    assertThatThrownBy(() -> jdbc.update("UPDATE stripe_payouts SET fee_amount_minor = 2936 WHERE reference = 'po_ore_1'"))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  }
+
+  @Test
   void ownerTransactionWithOreIsStoredAndBookedExactly() throws Exception {
     var created = http.postForEntity("/owner-transactions", jsonRequest("{\"type\":\"withdrawal\",\"date\":\""
         + LocalDate.now() + "\",\"amount\":1234.56,\"description\":\"Eget uttag\"}"), String.class);

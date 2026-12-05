@@ -106,12 +106,15 @@ class DatabaseSchemaPatchTest {
     verify(jdbcTemplate, times(1)).execute(contains("CREATE TABLE IF NOT EXISTS money_migration_checks"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_issues ADD COLUMN IF NOT EXISTS run_id"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE money_migration_checks ADD COLUMN IF NOT EXISTS run_id"));
-    verify(jdbcTemplate, times(23)).execute(contains("INSERT INTO money_migration_ledger"));
+    verify(jdbcTemplate, times(24)).execute(contains("INSERT INTO money_migration_ledger"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE customer_orders ALTER COLUMN ordinary_price TYPE numeric(19,2) USING CAST(ordinary_price AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric(19,2) USING CAST(amount AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE products ALTER COLUMN price TYPE numeric(19,2) USING CAST(price AS numeric(19,2))"));
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('invoice-numeric-v1', 'whole-krona', 'numeric-19-2')"));
     verify(jdbcTemplate, times(1)).execute(contains("VALUES ('owner-numeric-v1', 'whole-krona', 'numeric-19-2')"));
+    verify(jdbcTemplate, times(1)).execute(contains("VALUES ('stripe-numeric-v1', 'whole-krona', 'numeric-19-2')"));
+    verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE stripe_payouts ALTER COLUMN gross_amount TYPE numeric(19,2)"));
+    verify(jdbcTemplate, times(1)).execute(contains("ON stripe_payouts FOR EACH ROW EXECUTE FUNCTION guard_decimal_money_integrity('gross_amount'"));
     verify(jdbcTemplate, times(1)).execute(contains("ALTER TABLE owner_transactions ALTER COLUMN amount TYPE numeric(19,2)"));
     verify(jdbcTemplate, times(1)).execute(contains("ON owner_transactions FOR EACH ROW EXECUTE FUNCTION guard_decimal_money_integrity('amount', 'amount_minor')"));
     verify(jdbcTemplate, times(1)).execute(contains("ON customer_orders FOR EACH ROW EXECUTE FUNCTION guard_decimal_money_integrity('ordinary_price'"));
@@ -185,13 +188,13 @@ class DatabaseSchemaPatchTest {
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("CREATE TRIGGER a_")
             && statement.contains("EXECUTE FUNCTION guard_operational_money_integrity("))
-        .hasSize(3)
+        .hasSize(2)
         .allMatch(statement -> statement.contains("BEFORE INSERT OR UPDATE"));
-    // Expenses, supplier invoices, bank rows, card purchases, customer invoices, their payments and owner transactions hold ore since step 4 and use the two-decimal guard.
+    // Expenses, supplier invoices, bank rows, card purchases, customer invoices, their payments, owner transactions and Stripe payouts hold ore since step 4 and use the two-decimal guard.
     org.assertj.core.api.Assertions.assertThat(statements)
         .filteredOn(statement -> statement.startsWith("CREATE TRIGGER a_")
             && statement.contains("EXECUTE FUNCTION guard_decimal_money_integrity("))
-        .hasSize(7)
+        .hasSize(8)
         .contains("CREATE TRIGGER a_expenses_money_integrity_guard BEFORE INSERT OR UPDATE ON expenses FOR EACH ROW "
             + "EXECUTE FUNCTION guard_decimal_money_integrity('net_amount', 'net_amount_minor', 'vat_amount', "
             + "'vat_amount_minor', 'total_amount', 'total_amount_minor')")

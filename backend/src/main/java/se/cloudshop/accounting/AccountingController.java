@@ -120,7 +120,7 @@ public class AccountingController {
   ) {
     authHeader.requireValidToken(authorizationHeader);
     List<JournalEntry> entries = accountingService.createStripePayoutEntry(request);
-    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "payout_booked", request.reference(), "Stripe payout booked", request.grossAmount(), authorizationHeader);
+    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "payout_booked", request.reference(), "Stripe payout booked" + RequestMoney.exactNote(RequestMoney.minor(request.grossAmount(), "Stripe gross amount")), RequestMoney.auditKronor(RequestMoney.minor(request.grossAmount(), "Stripe gross amount")), authorizationHeader);
     return entries;
   }
 

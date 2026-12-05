@@ -9,6 +9,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -21,9 +22,12 @@ public class StripePayout {
   private Long id;
 
   private LocalDate payoutDate;
-  private int grossAmount;
-  private int feeAmount;
-  private int netAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal grossAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal feeAmount;
+  @Column(precision = 19, scale = 2)
+  private BigDecimal netAmount;
   @Column(name = "gross_amount_minor")
   private Long grossAmountMinor;
   @Column(name = "fee_amount_minor")
@@ -39,14 +43,20 @@ public class StripePayout {
   public StripePayout() {
   }
 
-  public StripePayout(LocalDate payoutDate, int grossAmount, int feeAmount, String reference, String voucherNumber) {
+  /** Exact ore; there is deliberately no whole-krona constructor. */
+  public static StripePayout ofMinor(LocalDate payoutDate, long grossMinor, long feeMinor, String reference,
+      String voucherNumber) {
+    return new StripePayout(payoutDate, grossMinor, feeMinor, reference, voucherNumber);
+  }
+
+  private StripePayout(LocalDate payoutDate, long grossMinor, long feeMinor, String reference, String voucherNumber) {
     this.payoutDate = payoutDate;
-    this.grossAmount = grossAmount;
-    this.feeAmount = feeAmount;
-    this.netAmount = grossAmount - feeAmount;
-    this.grossAmountMinor = toMinorUnits(grossAmount);
-    this.feeAmountMinor = toMinorUnits(feeAmount);
-    this.netAmountMinor = toMinorUnits(this.netAmount);
+    this.grossAmountMinor = grossMinor;
+    this.feeAmountMinor = feeMinor;
+    this.netAmountMinor = Math.subtractExact(grossMinor, feeMinor);
+    this.grossAmount = BigDecimal.valueOf(grossMinor, 2);
+    this.feeAmount = BigDecimal.valueOf(feeMinor, 2);
+    this.netAmount = BigDecimal.valueOf(this.netAmountMinor, 2);
     this.reference = reference;
     this.voucherNumber = voucherNumber;
     this.createdAt = Instant.now();
@@ -54,24 +64,34 @@ public class StripePayout {
 
   @PostLoad
   private void validateMinorUnitShadow() {
-    if (grossAmountMinor != null && grossAmountMinor.longValue() != toMinorUnits(grossAmount)) {
-      throw new IllegalStateException("Stripe payout gross amount shadow does not match the ledger amount.");
-    }
-    if (feeAmountMinor != null && feeAmountMinor.longValue() != toMinorUnits(feeAmount)) {
-      throw new IllegalStateException("Stripe payout fee shadow does not match the ledger amount.");
-    }
-    if (netAmountMinor != null && netAmountMinor.longValue() != toMinorUnits(netAmount)) {
-      throw new IllegalStateException("Stripe payout net amount shadow does not match the ledger amount.");
-    }
-    synchronizeMinorUnits();
+    grossAmountMinor = checked(grossAmountMinor, grossAmount, "gross amount");
+    feeAmountMinor = checked(feeAmountMinor, feeAmount, "fee");
+    netAmountMinor = checked(netAmountMinor, netAmount, "net amount");
   }
 
   @PrePersist
   @PreUpdate
   private void synchronizeMinorUnits() {
-    grossAmountMinor = toMinorUnits(grossAmount);
-    feeAmountMinor = toMinorUnits(feeAmount);
-    netAmountMinor = toMinorUnits(netAmount);
+    grossAmountMinor = checked(grossAmountMinor, grossAmount, "gross amount");
+    feeAmountMinor = checked(feeAmountMinor, feeAmount, "fee");
+    netAmountMinor = checked(netAmountMinor, netAmount, "net amount");
+  }
+
+  /** A shadow that disagrees with the kronor amount is refused, never repaired. */
+  private static Long checked(Long minor, BigDecimal kronor, String field) {
+    if (kronor == null) {
+      return minor;
+    }
+    long exact;
+    try {
+      exact = kronor.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      throw new IllegalStateException("Stripe payout " + field + " is not a whole number of ore.", exception);
+    }
+    if (minor != null && minor != exact) {
+      throw new IllegalStateException("Stripe payout " + field + " shadow does not match the ledger amount.");
+    }
+    return exact;
   }
 
   public Long getId() {
@@ -82,15 +102,15 @@ public class StripePayout {
     return payoutDate;
   }
 
-  public int getGrossAmount() {
+  public BigDecimal getGrossAmount() {
     return grossAmount;
   }
 
-  public int getFeeAmount() {
+  public BigDecimal getFeeAmount() {
     return feeAmount;
   }
 
-  public int getNetAmount() {
+  public BigDecimal getNetAmount() {
     return netAmount;
   }
 
@@ -120,13 +140,5 @@ public class StripePayout {
 
   public Instant getCreatedAt() {
     return createdAt;
-  }
-
-  private long toMinorUnits(int amount) {
-    try {
-      return Math.multiplyExact((long) amount, 100L);
-    } catch (ArithmeticException exception) {
-      throw new IllegalArgumentException("Stripe payout amount is outside the supported minor-unit range.", exception);
-    }
   }
 }
