@@ -1,5 +1,6 @@
 package se.cloudshop.invoice;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -12,44 +13,45 @@ import se.cloudshop.order.Order;
 class InvoiceIssueValidatorTest {
 
   @Test
-  void refusesIssuanceWhenVatMinorShadowContainsOre() {
+  void issuesInvoiceWhoseVatAndTotalHaveOre() {
     Order invoice = invoiceWithCompleteSnapshot();
-    when(invoice.getVatAmountMinor()).thenReturn(25_001L);
-    when(invoice.getVatAmount()).thenReturn(250);
+    when(invoice.vatAmountMinorValue()).thenReturn(1_232L);
+    when(invoice.totalAmountMinorValue()).thenReturn(6_160L);
 
-    assertThatThrownBy(() -> InvoiceIssueValidator.requireIssuable(invoice))
-        .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
-          org.assertj.core.api.Assertions.assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
-          org.assertj.core.api.Assertions.assertThat(exception.getReason()).contains("fakturans momsbelopp", "ören");
-        });
+    assertThatCode(() -> InvoiceIssueValidator.requireIssuable(invoice)).doesNotThrowAnyException();
   }
 
   @Test
-  void refusesIssuanceWhenTotalMinorShadowContainsOre() {
+  void buyerAddressRuleUsesTheExactOreTotal() {
     Order invoice = invoiceWithCompleteSnapshot();
-    when(invoice.getVatAmountMinor()).thenReturn(0L);
-    when(invoice.getVatAmount()).thenReturn(0);
-    when(invoice.getTotalAmountMinor()).thenReturn(400_001L);
-    when(invoice.getTotalAmount()).thenReturn(4_000);
+    when(invoice.vatAmountMinorValue()).thenReturn(0L);
+    when(invoice.totalAmountMinorValue()).thenReturn(400_001L);
+    when(invoice.getDocumentSnapshot()).thenReturn(snapshotWithoutBuyerAddress());
 
     assertThatThrownBy(() -> InvoiceIssueValidator.requireIssuable(invoice))
         .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
-          org.assertj.core.api.Assertions.assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
-          org.assertj.core.api.Assertions.assertThat(exception.getReason()).contains("fakturans totalbelopp", "ören");
+          org.assertj.core.api.Assertions.assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+          org.assertj.core.api.Assertions.assertThat(exception.getReason()).contains("over 4,000 SEK");
         });
   }
 
   @Test
   void refusesIssuanceOfZeroTotalInvoice() {
     Order invoice = invoiceWithCompleteSnapshot();
-    when(invoice.getVatAmountMinor()).thenReturn(0L);
-    when(invoice.getTotalAmountMinor()).thenReturn(0L);
+    when(invoice.vatAmountMinorValue()).thenReturn(0L);
+    when(invoice.totalAmountMinorValue()).thenReturn(0L);
 
     assertThatThrownBy(() -> InvoiceIssueValidator.requireIssuable(invoice))
         .isInstanceOfSatisfying(ResponseStatusException.class, exception -> {
           org.assertj.core.api.Assertions.assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
           org.assertj.core.api.Assertions.assertThat(exception.getReason()).contains("greater than zero");
         });
+  }
+
+  private InvoiceDocumentSnapshot snapshotWithoutBuyerAddress() {
+    return new InvoiceDocumentSnapshot(3, "Customer", "customer@example.invalid", "", "", "0700000000", "", "",
+        "Consulting", "AliBooks", "Issuer Street 1", "111 22", "Stockholm", "556000-0000", "SE556000000001",
+        "issuer@example.invalid", "", "", "", false, null);
   }
 
   private Order invoiceWithCompleteSnapshot() {

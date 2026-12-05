@@ -141,7 +141,7 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void cannotDeclareApiAuthoritativeFromConfigurationAlone() {
+  void cutoverIsEligibleOnlyWithSevenCleanDaysRestoreAndOreApi() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(
         contains("money_migration_runs WHERE migration_key"),
@@ -179,10 +179,10 @@ class MoneyMigrationVerifierTest {
     assertThat(verifier.status())
         .containsEntry("zeroIssueFullCheckStreak", 7)
         .containsEntry("verifiedBackupRestore", true)
-        .containsEntry("apiMinorUnitAuthoritative", false)
-        .containsEntry("cutoverEligible", false)
-        .containsEntry("readyForAuthoritativeCutover", false)
-        .containsEntry("cutoverBlockers", List.of("API and booking flows are not yet minor-unit authoritative"));
+        .containsEntry("apiMinorUnitAuthoritative", true)
+        .containsEntry("cutoverEligible", true)
+        .containsEntry("readyForAuthoritativeCutover", true)
+        .containsEntry("cutoverBlockers", List.of());
   }
 
   @Test
@@ -249,6 +249,81 @@ class MoneyMigrationVerifierTest {
     verify(jdbcTemplate).update(contains("INSERT INTO money_migration_runs"), any(), eq("core-minor-v2-verified"));
     verify(jdbcTemplate).queryForObject(contains("LEFT JOIN money_migration_checks check_row"),
         eq(Long.class), eq("core-minor-v2-verified"), eq("core-minor-v2-verified"));
+  }
+
+  @Test
+  void firstEligibleCheckLatchesTheCutover() {
+    List<Map<String, Object>> cleanRuns = new ArrayList<>();
+    LocalDate today = LocalDate.now(ZoneOffset.UTC);
+    for (int index = 0; index < 7; index++) {
+      cleanRuns.add(day(today.minusDays(index), true, index == 0));
+    }
+    JdbcTemplate jdbcTemplate = checkpointWithDays(cleanRuns);
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("readyForAuthoritativeCutover", true)
+        .containsEntry("cutoverLatched", true);
+    verify(jdbcTemplate).update(argThat((String sql) -> sql.contains("'minor-authoritative-cutover-v1'")
+        && sql.contains("ON CONFLICT (migration_key) DO UPDATE")));
+  }
+
+  @Test
+  void latchedCutoverStaysReadyAfterDaysWithoutChecks() {
+    // The computer was off: only today's check exists, but the cutover was latched earlier.
+    JdbcTemplate jdbcTemplate = checkpointWithDays(List.of(day(LocalDate.now(ZoneOffset.UTC), true, true)));
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(1L);
+    when(jdbcTemplate.queryForObject(contains("latch.migration_key = 'minor-authoritative-cutover-v1'"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("zeroIssueFullCheckStreak", 1)
+        .containsEntry("cutoverLatched", true)
+        .containsEntry("readyForAuthoritativeCutover", true)
+        .containsEntry("cutoverBlockers", List.of());
+    verify(jdbcTemplate, never()).update(contains("'minor-authoritative-cutover-v1'"));
+    verify(jdbcTemplate).queryForObject(argThat((String sql) -> sql.contains("latch.migration_key")
+        && MoneyMigrationVerifier.CUTOVER_GUARD_MARKERS.stream().allMatch(key -> sql.contains("'" + key + "'"))
+        && sql.contains("= " + MoneyMigrationVerifier.CUTOVER_GUARD_MARKERS.size())), eq(Long.class));
+  }
+
+  @Test
+  void latchWithoutVerifiedRestoreIsNotReady() {
+    JdbcTemplate jdbcTemplate = checkpointWithDays(List.of(day(LocalDate.now(ZoneOffset.UTC), true, true)));
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(0L);
+    when(jdbcTemplate.queryForObject(contains("latch.migration_key = 'minor-authoritative-cutover-v1'"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("readyForAuthoritativeCutover", false)
+        .containsEntry("cutoverBlockers", List.of("verified backup restore rehearsal is required"));
+  }
+
+  @Test
+  void latchedCutoverIsNotReadyWhenTheCheckpointIsStale() {
+    JdbcTemplate jdbcTemplate = checkpointWithDays(List.of());
+    when(jdbcTemplate.queryForMap(contains("run_id::text AS run_id"), eq("core-minor-v2-verified")))
+        .thenReturn(Map.of("run_id", "old-run", "checked_rows", 42L,
+            "issue_count", 0L, "finished_at", Timestamp.from(Instant.now().minus(27, java.time.temporal.ChronoUnit.HOURS))));
+    when(jdbcTemplate.queryForObject(contains("target_unit = 'verified-restore'"), eq(Long.class))).thenReturn(1L);
+    when(jdbcTemplate.queryForObject(contains("latch.migration_key = 'minor-authoritative-cutover-v1'"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status())
+        .containsEntry("verified", false)
+        .containsEntry("readyForAuthoritativeCutover", false);
   }
 
   private JdbcTemplate checkpointWithDays(List<Map<String, Object>> days) {
@@ -330,9 +405,9 @@ class MoneyMigrationVerifierTest {
             && sql.contains("trigger_row.tgnargs = expected.argument_count")
             && sql.contains("encode(trigger_row.tgargs, 'hex') = expected.argument_hex")
             && sql.contains("function_namespace.nspname = current_schema()")
-            && sql.contains("('expenses','a_expenses_money_integrity_guard','guard_operational_money_integrity',23,false,6,'"
+            && sql.contains("('expenses','a_expenses_money_integrity_guard','guard_decimal_money_integrity',23,false,6,'"
                 + expenseArguments + "')")
-            && sql.contains("('customer_orders','a_customer_orders_money_integrity_guard','guard_customer_order_money_integrity',23,false,14,'"
+            && sql.contains("('customer_orders','a_customer_orders_money_integrity_guard','guard_decimal_money_integrity',23,false,14,'"
                 + orderArguments + "')")
             && sql.contains("('invoice_originals','invoice_originals_immutable','protect_invoice_original',27,false,0,'')")
             && sql.contains("('audit_events','audit_events_immutable','protect_audit_event',27,false,0,'')")
@@ -379,7 +454,7 @@ class MoneyMigrationVerifierTest {
   }
 
   @Test
-  void blocksHistoricalFractionalSupplierPaymentDespiteExactCentShadow() {
+  void blocksSubOreSupplierPaymentNowThatOreIsAllowed() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
@@ -387,7 +462,7 @@ class MoneyMigrationVerifierTest {
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'customer-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("FROM supplier_invoice_payments WHERE amount IS NOT NULL "
-        + "AND CAST(amount AS numeric) <> TRUNC(CAST(amount AS numeric))"), eq(Long.class)))
+        + "AND CAST(amount AS numeric) * 100 <> ROUND(CAST(amount AS numeric) * 100, 0)"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("JOIN pg_trigger"), eq(Long.class))).thenReturn(32L);
     when(jdbcTemplate.queryForObject(contains("FROM currencies"), eq(Integer.class))).thenReturn(2);
@@ -399,33 +474,93 @@ class MoneyMigrationVerifierTest {
         .hasMessageContaining("supplier_invoice_payments.amount");
     assertThat(verifier.status()).containsEntry("state", "blocked");
     verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM supplier_invoice_payments")
-            && sql.contains("TRUNC(CAST(amount AS numeric))")),
-        any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
+            && sql.contains("ROUND(CAST(amount AS numeric) * 100, 0)")),
+        any(), any(), any(), any(), eq("ROUNDING_REQUIRED"), any());
   }
 
   @Test
-  void blocksFractionalJournalDebitEvenWhenItsCentShadowMatches() {
+  void acceptsJournalOreOnceTheColumnsAreNumeric() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+    verifier.run();
+
+    assertThat(verifier.status()).containsEntry("state", "verified-shadow");
+    // Ore in debit/credit are exact since step 2; the whole-krona check no longer applies there.
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM journal_entries WHERE debit IS NOT NULL "
+        + "AND CAST(debit AS numeric) <> TRUNC(CAST(debit AS numeric))"), eq(Long.class));
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM journal_entries WHERE credit IS NOT NULL "
+        + "AND CAST(credit AS numeric) <> TRUNC(CAST(credit AS numeric))"), eq(Long.class));
+    // A journal ore value whose shadow does not match is still blocked.
+    verify(jdbcTemplate).queryForObject(contains("FROM journal_entries WHERE debit IS NOT NULL AND debit_minor "
+        + "IS NOT NULL AND debit_minor <> ROUND(CAST(debit AS numeric) * 100, 0)"), eq(Long.class));
+  }
+
+  @Test
+  void blocksStartupWhileJournalColumnsAreNotNumeric() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+    when(jdbcTemplate.queryForObject(contains("table_name = 'journal_entries' AND column_name IN ('debit', 'credit')"),
+        eq(Long.class))).thenReturn(2L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("numeric(19,2)");
+    assertThat(verifier.status()).containsEntry("state", "blocked");
+  }
+
+  @Test
+  void blocksStartupWhileExpenseColumnsAreNotNumeric() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+    when(jdbcTemplate.queryForObject(
+        contains("table_name = 'expenses' AND column_name IN ('net_amount', 'vat_amount', 'total_amount')"),
+        eq(Long.class))).thenReturn(3L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("expenses.net_amount/vat_amount/total_amount must be numeric(19,2)");
+    assertThat(verifier.status()).containsEntry("state", "blocked");
+  }
+
+  @Test
+  void expenseOreAreAllowedButTheirShadowMustStillMatch() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+
+    new MoneyMigrationVerifier(jdbcTemplate, true, 26L).run();
+
+    verify(jdbcTemplate, never()).queryForObject(contains("FROM expenses WHERE net_amount IS NOT NULL "
+        + "AND CAST(net_amount AS numeric) <> TRUNC(CAST(net_amount AS numeric))"), eq(Long.class));
+    verify(jdbcTemplate).queryForObject(contains("FROM expenses WHERE net_amount IS NOT NULL AND net_amount_minor "
+        + "IS NOT NULL AND net_amount_minor <> ROUND(CAST(net_amount AS numeric) * 100, 0)"), eq(Long.class));
+  }
+
+  @Test
+  void fractionalLegacyValuesOutsideTheJournalAreStillBlocked() {
+    JdbcTemplate jdbcTemplate = verifiableJdbc();
+    when(jdbcTemplate.queryForObject(contains("FROM vat_filings WHERE output_vat IS NOT NULL "
+        + "AND CAST(output_vat AS numeric) <> TRUNC(CAST(output_vat AS numeric))"), eq(Long.class)))
+        .thenReturn(1L);
+
+    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("vat_filings.output_vat");
+  }
+
+  private static JdbcTemplate verifiableJdbc() {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
-    when(jdbcTemplate.queryForObject(contains("FROM journal_entries WHERE debit IS NOT NULL "
-        + "AND CAST(debit AS numeric) <> TRUNC(CAST(debit AS numeric))"), eq(Long.class)))
-        .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'supplier-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("WHERE migration_key = 'customer-payment-exact-v1'"), eq(Long.class)))
         .thenReturn(1L);
     when(jdbcTemplate.queryForObject(contains("JOIN pg_trigger"), eq(Long.class))).thenReturn(32L);
     when(jdbcTemplate.queryForObject(contains("FROM currencies"), eq(Integer.class))).thenReturn(2);
-
-    MoneyMigrationVerifier verifier = new MoneyMigrationVerifier(jdbcTemplate, true, 26L);
-
-    org.assertj.core.api.Assertions.assertThatThrownBy(verifier::run)
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("journal_entries.debit");
-    assertThat(verifier.status()).containsEntry("state", "blocked");
-    verify(jdbcTemplate).update(argThat(sql -> sql.contains("FROM journal_entries")
-            && sql.contains("TRUNC(CAST(debit AS numeric))")),
-        any(), any(), any(), any(), eq("FRACTIONAL_LEGACY"), any());
+    return jdbcTemplate;
   }
 
   @Test

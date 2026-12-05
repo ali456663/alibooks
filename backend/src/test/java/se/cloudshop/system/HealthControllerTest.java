@@ -73,8 +73,9 @@ class HealthControllerTest {
     Map<String, Object> moneyModel = nested(controller("", true).systemStatus("Bearer test-token"), "moneyModel");
 
     assertThat(moneyModel.get("currency")).isEqualTo("SEK");
-    assertThat(moneyModel.get("unit")).isEqualTo("whole-krona");
-    assertThat(moneyModel.get("supportsMinorUnits")).isEqualTo(false);
+    assertThat(moneyModel.get("unit")).isEqualTo("ore");
+    assertThat(moneyModel.get("supportsMinorUnits")).isEqualTo(true);
+    // Live bookkeeping stays blocked until the production cutover evidence exists.
     assertThat(moneyModel.get("productionBookkeepingReady")).isEqualTo(false);
     Map<String, Object> migration = nested(moneyModel, "migration");
     assertThat(migration.get("state")).isEqualTo("verified-shadow");

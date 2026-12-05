@@ -53,11 +53,25 @@ test("full amount preserved, no overpayment clamp", () => {
   assert.equal(bankPaymentPayload(row, 200).paidAmount, 125);
   assert.throws(() => bankPaymentPayload(row, 100));
 });
-for (const amount of [-125, 0, 0.01, 2147483648]) {
+for (const amount of [-125, 0, 0.001, 2147483648]) {
   test(`invalid payment amount ${amount} rejected before request`, () => {
     assert.throws(() => bankPaymentPayload({ ...row, amount }, 500));
   });
 }
+test("bank row with ore is sent exactly, never rounded", () => {
+  assert.equal(bankRowPayload({ ...row, amount: -123.4 }).amount, -123.4);
+  assert.equal(JSON.stringify(bankRowPayload({ ...row, amount: 0.07 }).amount), "0.07");
+  for (const amount of [1.005, 0.1 + 0.2, Number.NaN, 2147483648]) {
+    assert.throws(() => bankRowPayload({ ...row, amount }));
+  }
+});
+test("customer payment with ore is kept exactly and compared in ore", () => {
+  const payload = bankPaymentPayload({ ...row, amount: 100.5 }, 184.88);
+  assert.equal(payload.paidAmount, 100.5);
+  assert.equal(payload.bankRow.amount, 100.5);
+  assert.throws(() => bankPaymentPayload({ ...row, amount: 184.89 }, 184.88), /restsaldo/);
+  assert.doesNotThrow(() => bankPaymentPayload({ ...row, amount: 184.88 }, 184.88));
+});
 test("old timestamp identities require fresh import", () => {
   assert.throws(() => bankRowPayload({ ...row, id: "bank-123456-0" }));
 });

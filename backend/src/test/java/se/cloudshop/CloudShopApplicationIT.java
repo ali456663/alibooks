@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.Instant;
 import java.sql.Connection;
@@ -96,6 +97,7 @@ class CloudShopApplicationIT {
   @Autowired JdbcTemplate jdbc;
   @Autowired OrderController invoices;
   @Autowired ExpenseController expenses;
+  @Autowired se.cloudshop.card.CardPurchaseController cardPurchaseController;
   @Autowired OrderRepository orders;
   @Autowired ProductRepository products;
   @Autowired JournalEntryRepository journal;
@@ -194,6 +196,14 @@ class CloudShopApplicationIT {
     registry.add("spring.mail.host", () -> "");
     registry.add("stripe.secret-key", () -> "");
     registry.add("stripe.webhook-secret", () -> "integration-only-signing-secret");
+  }
+
+  // create-drop drops journal_entries when the context closes, but the voucher
+  // registry is created by the schema patch and survives. A voucher left by the
+  // last test would then be an orphan and block the next run's startup check.
+  @org.junit.jupiter.api.AfterEach
+  void clearVoucherRegistry() {
+    jdbc.execute("TRUNCATE journal_voucher_registry");
   }
 
   @BeforeEach
@@ -369,7 +379,37 @@ class CloudShopApplicationIT {
         + "WHERE full_run.migration_key = 'core-minor-v2-verified' AND full_run.mode = 'full' "
         + "AND full_run.state = 'VERIFIED' AND full_run.finished_at >= guard.applied_at", Long.class))
         .isPositive();
-    assertThat(moneyMigrationVerifier.status()).containsEntry("zeroIssueFullCheckStreak", 1);
+    // The integration database keeps earlier runs, so on a later UTC day the streak is longer than 1.
+    assertThat((Integer) moneyMigrationVerifier.status().get("zeroIssueFullCheckStreak")).isPositive();
+  }
+
+  @Test
+  void cutoverLatchAndRestoreEvidenceAreReadFromTheRealLedger() {
+    new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+      jdbc.update("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) "
+          + "VALUES ('backup-restore-v1', 'verified-bundle', 'verified-restore') "
+          + "ON CONFLICT (migration_key) DO UPDATE SET source_unit = EXCLUDED.source_unit, "
+          + "target_unit = EXCLUDED.target_unit, applied_at = CURRENT_TIMESTAMP");
+      jdbc.update("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) "
+          + "VALUES ('minor-authoritative-cutover-v1', 'seven-day-streak', 'minor-authoritative') "
+          + "ON CONFLICT (migration_key) DO UPDATE SET applied_at = CURRENT_TIMESTAMP");
+
+      var verifier = new se.cloudshop.config.MoneyMigrationVerifier(jdbc, true, 26L);
+      verifier.run();
+      assertThat(verifier.status())
+          .containsEntry("verified", true)
+          .containsEntry("verifiedBackupRestore", true)
+          .containsEntry("cutoverLatched", true)
+          .containsEntry("readyForAuthoritativeCutover", true);
+
+      // A newer migration marker invalidates the latch until the seven-day gate is met again.
+      jdbc.update("UPDATE money_migration_ledger SET applied_at = CURRENT_TIMESTAMP + INTERVAL '1 second' "
+          + "WHERE migration_key = 'stripe-numeric-v1'");
+      var afterNewMarker = new se.cloudshop.config.MoneyMigrationVerifier(jdbc, true, 26L);
+      afterNewMarker.run();
+      assertThat(afterNewMarker.status()).containsEntry("cutoverLatched", false);
+      transaction.setRollbackOnly();
+    });
   }
 
   @Test
@@ -473,6 +513,86 @@ class CloudShopApplicationIT {
     });
     assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_events WHERE event_action IN "
         + "('manual_created', 'manual_multi_created')", Long.class)).isEqualTo(4L);
+  }
+
+  @Test
+  void stripePayoutWithOreIsStoredAndBookedExactly() {
+    var booked = http.postForEntity("/journal-entries/stripe-payout", jsonRequest("{\"payoutDate\":\""
+        + LocalDate.now() + "\",\"grossAmount\":1000.50,\"feeAmount\":29.37,\"reference\":\"po_ore_1\"}"), String.class);
+    assertThat(booked.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+    assertThat(jdbc.queryForMap("SELECT gross_amount, fee_amount, net_amount, gross_amount_minor, fee_amount_minor, "
+        + "net_amount_minor FROM stripe_payouts WHERE reference = 'po_ore_1'"))
+        .containsEntry("gross_amount", new java.math.BigDecimal("1000.50"))
+        .containsEntry("fee_amount", new java.math.BigDecimal("29.37"))
+        .containsEntry("net_amount", new java.math.BigDecimal("971.13"))
+        .containsEntry("gross_amount_minor", 100050L)
+        .containsEntry("fee_amount_minor", 2937L)
+        .containsEntry("net_amount_minor", 97113L);
+    String voucher = jdbc.queryForObject("SELECT voucher_number FROM stripe_payouts WHERE reference = 'po_ore_1'", String.class);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE voucher_number = ? AND account_number = '1930'",
+        Long.class, voucher)).isEqualTo(97113L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE voucher_number = ? AND account_number = '6570'",
+        Long.class, voucher)).isEqualTo(2937L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE voucher_number = ? AND account_number = '1580'",
+        Long.class, voucher)).isEqualTo(100050L);
+
+    var tooPrecise = http.postForEntity("/journal-entries/stripe-payout", jsonRequest("{\"payoutDate\":\""
+        + LocalDate.now() + "\",\"grossAmount\":10.005,\"feeAmount\":0,\"reference\":\"po_ore_2\"}"), String.class);
+    assertThat(tooPrecise.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM stripe_payouts WHERE reference = 'po_ore_2'", Long.class)).isZero();
+    assertThatThrownBy(() -> jdbc.update("UPDATE stripe_payouts SET fee_amount_minor = 2936 WHERE reference = 'po_ore_1'"))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void ownerTransactionWithOreIsStoredAndBookedExactly() throws Exception {
+    var created = http.postForEntity("/owner-transactions", jsonRequest("{\"type\":\"withdrawal\",\"date\":\""
+        + LocalDate.now() + "\",\"amount\":1234.56,\"description\":\"Eget uttag\"}"), String.class);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    long id = new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.getBody()).get("id").asLong();
+    assertThat(jdbc.queryForMap("SELECT amount, amount_minor FROM owner_transactions WHERE id = ?", id))
+        .containsEntry("amount", new java.math.BigDecimal("1234.56"))
+        .containsEntry("amount_minor", 123456L);
+
+    var booked = http.postForEntity("/owner-transactions/" + id + "/book", jsonRequest("{}"), String.class);
+    assertThat(booked.getStatusCode()).isEqualTo(HttpStatus.OK);
+    String voucherNumber = jdbc.queryForObject("SELECT voucher_number FROM owner_transactions WHERE id = ?", String.class, id);
+    assertThat(jdbc.queryForObject("SELECT SUM(debit_minor) FROM journal_entries WHERE voucher_number = ?",
+        Long.class, voucherNumber)).isEqualTo(123456L);
+    assertThat(jdbc.queryForObject("SELECT SUM(credit_minor) FROM journal_entries WHERE voucher_number = ?",
+        Long.class, voucherNumber)).isEqualTo(123456L);
+
+    for (String amount : List.of("12.345", "\"12\"", "0", "-1")) {
+      var refused = http.postForEntity("/owner-transactions", jsonRequest("{\"type\":\"deposit\",\"date\":\""
+          + LocalDate.now() + "\",\"amount\":" + amount + "}"), String.class);
+      assertThat(refused.getStatusCode()).as(amount).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+    assertThatThrownBy(() -> jdbc.update("UPDATE owner_transactions SET amount_minor = 123455 WHERE id = ?", id))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void sieVoucherWithOreIsBookedExactlyWithDocument() {
+    // Same request shape as the SIE import in the frontend: kronor with ore as a JSON number.
+    String request = "{\"voucherDate\":\"" + LocalDate.now()
+        + "\",\"description\":\"Bokio SIE test.se: A 1\",\"debitAccountNumber\":\"1930\","
+        + "\"creditAccountNumber\":\"2018\",\"amount\":100.01}";
+    MockMultipartFile document = new MockMultipartFile("file", "sie.pdf", "application/pdf",
+        "%PDF-1.4\nSIE ore".getBytes(StandardCharsets.UTF_8));
+
+    var entries = voucherEvidenceController.createManualVoucher(authorization, request, document);
+    String voucherNumber = entries.getFirst().getVoucherNumber();
+
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE voucher_number = ? "
+        + "AND account_number = '1930'", Long.class, voucherNumber)).isEqualTo(10001L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE voucher_number = ? "
+        + "AND account_number = '2018'", Long.class, voucherNumber)).isEqualTo(10001L);
+
+    String tooPrecise = request.replace("100.01", "100.001");
+    assertThatThrownBy(() -> voucherEvidenceController.createManualVoucher(authorization, tooPrecise, document))
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
   }
 
   @Test
@@ -686,6 +806,27 @@ class CloudShopApplicationIT {
   }
 
   @Test
+  void unknownAccountIsRejectedAsUserErrorWithoutConsumingAVoucherNumber() {
+    long rowsBefore = jdbc.queryForObject("SELECT count(*) FROM journal_entries", Long.class);
+    assertThatThrownBy(() -> accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(),
+        "Unknown account", "1930", "9999", 125)))
+        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class, error -> {
+          assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+          assertThat(error.getReason()).contains("9999");
+        });
+    assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_entries", Long.class)).isEqualTo(rowsBefore);
+
+    var next = accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(),
+        "Known accounts", "1930", "2018", 125));
+    var previous = jdbc.queryForList("SELECT DISTINCT voucher_number FROM journal_entries WHERE voucher_number LIKE 'M%' "
+        + "AND voucher_number <> ?", String.class, next.getFirst().getVoucherNumber());
+    long nextSequence = Long.parseLong(next.getFirst().getVoucherNumber().replaceAll("\\D", ""));
+    long highestBefore = previous.stream().mapToLong(number -> Long.parseLong(number.replaceAll("\\D", "")))
+        .max().orElse(0L);
+    assertThat(nextSequence).isEqualTo(highestBefore + 1);
+  }
+
+  @Test
   void postedJournalRowsRejectSqlMutationAndDeletionButAcceptLaterEvidence() {
     var entries = accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(),
         "Immutable voucher", "1930", "2018", 125));
@@ -805,9 +946,26 @@ class CloudShopApplicationIT {
 
   @ParameterizedTest
   @ValueSource(strings = {"/profit-and-loss", "/balance-report", "/trial-balance", "/general-ledger",
-      "/vat-report", "/vat-control", "/journal-integrity", "/account-sign-control",
-      "/profit-and-loss/export", "/balance-report/export", "/trial-balance/export", "/general-ledger/export",
-      "/sie/export", "/sie/receipt/export", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
+      "/journal-integrity", "/account-sign-control", "/trial-balance/export", "/sie/export", "/sie/receipt/export",
+      "/vat-control", "/bank-reconciliations/report", "/bank-reconciliations/report/export"})
+  void journalReportsCarryTotalsBeyondTheOldWholeKronaRange(String path) throws Exception {
+    MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
+        "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
+    for (int i = 0; i < 2; i++) {
+      var report = accounting.createManualEntry(new CreateManualJournalEntryRequest(LocalDate.now(), "Report limit test",
+          "1930", "3041", 1_500_000_000));
+      voucherEvidenceService.attach(report.getFirst().getVoucherNumber(), document);
+    }
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange(path, org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).contains("3000000000");
+    assertThat(response.getBody()).doesNotContain("E+");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/vat-report"})
   void oversizedReportsReturnExplicitErrorWithoutExportOrBookkeepingWrites(String path) throws Exception {
     MockMultipartFile document = new MockMultipartFile("file", "report-limit.pdf", "application/pdf",
         "%PDF-1.4\nReport limit".getBytes(StandardCharsets.UTF_8));
@@ -1006,6 +1164,110 @@ class CloudShopApplicationIT {
       org.springframework.test.util.ReflectionTestUtils.setField(invalid, "creditMinor", 125001L);
       journal.saveAndFlush(invalid);
     })).isInstanceOf(se.cloudshop.accounting.JournalMoneyIntegrityException.class);
+    assertThat(journal.count()).isZero();
+  }
+
+  @Test
+  void oreVoucherIsStoredBalancedAndReadBackExactly() throws Exception {
+    LocalDate date = LocalDate.now();
+    new TransactionTemplate(transactions).executeWithoutResult(status -> journal.saveAllAndFlush(List.of(
+        JournalEntry.ofMinor(new se.cloudshop.accounting.Account("1930", "Bank"), "M-ore", 125_050L, 0L, "Ore sale", date),
+        JournalEntry.ofMinor(new se.cloudshop.accounting.Account("3041", "Sales"), "M-ore", 0L, 100_040L, "Ore sale", date),
+        JournalEntry.ofMinor(new se.cloudshop.accounting.Account("2611", "Output VAT"), "M-ore", 0L, 25_010L, "Ore sale", date))));
+
+    assertThat(jdbc.queryForObject("SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+        + "WHERE attrelid = 'journal_entries'::regclass AND attname = 'debit'", String.class)).isEqualTo("numeric(19,2)");
+    assertThat(jdbc.queryForObject("SELECT debit FROM journal_entries WHERE account_number = '1930'", BigDecimal.class))
+        .isEqualTo(new BigDecimal("1250.50"));
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE account_number = '2611'", Long.class))
+        .isEqualTo(25_010L);
+    var stored = journal.findAll();
+    assertThat(stored).extracting(JournalEntry::getDebit).extracting(BigDecimal::toPlainString)
+        .containsExactlyInAnyOrder("1250.50", "0.00", "0.00");
+
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var entries = new ObjectMapper().readTree(http.exchange("/journal-entries", org.springframework.http.HttpMethod.GET,
+        new HttpEntity<>(headers), String.class).getBody());
+    assertThat(entries).anySatisfy(entry -> {
+      assertThat(entry.path("accountNumber").asText()).isEqualTo("1930");
+      assertThat(entry.path("debit").decimalValue()).isEqualByComparingTo("1250.50");
+      assertThat(entry.path("debitMinor").asLong()).isEqualTo(125_050L);
+    });
+    var integrity = new ObjectMapper().readTree(http.exchange("/journal-integrity", org.springframework.http.HttpMethod.GET,
+        new HttpEntity<>(headers), String.class).getBody());
+    assertThat(integrity.path("totalDebit").decimalValue()).isEqualByComparingTo("1250.50");
+    assertThat(integrity.path("difference").decimalValue()).isZero();
+    // Reminders and the advisor read VAT in ore and are not stopped by ore rows.
+    var reminders = http.exchange("/reminders", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(reminders.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(reminders.getBody()).contains("250.10 SEK att betala");
+    var advisor = http.exchange("/advisor-summary", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(advisor.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(advisor.getBody()).contains("250.10 SEK att betala");
+
+    moneyMigrationVerifier.run();
+    assertThat(moneyMigrationVerifier.status()).containsEntry("verified", true);
+  }
+
+  @Test
+  void oreVatSettlementBooksTheRoundingOnTheOreAccountAndBalancesInTheDatabase() throws Exception {
+    LocalDate date = LocalDate.now().withDayOfMonth(1);
+    MockMultipartFile document = new MockMultipartFile("file", "ore.pdf", "application/pdf",
+        "%PDF-1.4\nOre".getBytes(StandardCharsets.UTF_8));
+    var sale = accounting.createManualMultiLineEntry(new se.cloudshop.accounting.CreateManualMultiLineJournalEntryRequest(
+        date, "Ore sale", List.of(
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("1930", new BigDecimal("1250.60"), null),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("3041", null, new BigDecimal("1000.48")),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("2611", null, new BigDecimal("250.12")))));
+    voucherEvidenceService.attach(sale.getFirst().getVoucherNumber(), document);
+    var purchase = accounting.createManualMultiLineEntry(new se.cloudshop.accounting.CreateManualMultiLineJournalEntryRequest(
+        date, "Ore purchase", List.of(
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("5420", new BigDecimal("401.60"), null),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("2641", new BigDecimal("100.40"), null),
+            new se.cloudshop.accounting.CreateManualJournalEntryLineRequest("1930", null, new BigDecimal("502.00")))));
+    voucherEvidenceService.attach(purchase.getFirst().getVoucherNumber(), document);
+
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    String period = "?from=" + date + "&to=" + date.withDayOfMonth(date.lengthOfMonth());
+    var vatReport = new ObjectMapper().readTree(http.exchange("/vat-report" + period,
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody());
+    assertThat(vatReport.path("outputVat25").asInt()).isEqualTo(250);
+    assertThat(vatReport.path("inputVat").asInt()).isEqualTo(100);
+    assertThat(vatReport.path("vatToPay").asInt()).isEqualTo(150);
+    assertThat(vatReport.path("outputVat25Minor").asLong()).isEqualTo(25_012L);
+    assertThat(vatReport.path("roundingDifferenceMinor").asLong()).isEqualTo(-28L);
+    var vatControl = http.exchange("/vat-control" + period, org.springframework.http.HttpMethod.GET,
+        new HttpEntity<>(headers), String.class);
+    assertThat(vatControl.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(new ObjectMapper().readTree(vatControl.getBody()).path("totalOutputVat").decimalValue())
+        .isEqualByComparingTo("250.12");
+
+    var settlement = accounting.createVatSettlementEntry(new se.cloudshop.accounting.CreateVatSettlementRequest(
+        date, date.withDayOfMonth(date.lengthOfMonth()), date.withDayOfMonth(date.lengthOfMonth())));
+
+    String voucher = settlement.getFirst().getVoucherNumber();
+    assertThat(jdbc.queryForObject("SELECT sum(debit_minor) - sum(credit_minor) FROM journal_entries WHERE voucher_number = ?",
+        Long.class, voucher)).isZero();
+    assertThat(jdbc.queryForObject("SELECT credit FROM journal_entries WHERE voucher_number = ? AND account_number = '2650'",
+        BigDecimal.class, voucher)).isEqualByComparingTo("150");
+    assertThat(jdbc.queryForObject("SELECT debit FROM journal_entries WHERE voucher_number = ? AND account_number = '3740'",
+        BigDecimal.class, voucher)).isEqualByComparingTo("0.28");
+    // The VAT accounts are cleared to the exact ore.
+    for (String vatAccount : List.of("2611", "2641")) {
+      assertThat(jdbc.queryForObject("SELECT coalesce(sum(credit_minor - debit_minor), 0) FROM journal_entries "
+          + "WHERE account_number = ?", Long.class, vatAccount)).isZero();
+    }
+  }
+
+  @Test
+  void oreVoucherOffByOneOreIsRejectedByTheDatabase() {
+    LocalDate date = LocalDate.now();
+    assertThatThrownBy(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> journal.saveAllAndFlush(List.of(
+        JournalEntry.ofMinor(new se.cloudshop.accounting.Account("1930", "Bank"), "M-ore-bad", 125_050L, 0L, "Ore", date),
+        JournalEntry.ofMinor(new se.cloudshop.accounting.Account("3041", "Sales"), "M-ore-bad", 0L, 125_049L, "Ore", date)))))
+        .isInstanceOf(org.springframework.dao.DataAccessException.class);
     assertThat(journal.count()).isZero();
   }
 
@@ -1446,7 +1708,7 @@ class CloudShopApplicationIT {
 
     Order issued = invoices.markInvoiceAsSent(authorization, id);
 
-    assertThat(issued.getTotalAmount()).isEqualTo(4_000);
+    assertThat(issued.getTotalAmount()).isEqualByComparingTo("4000");
     assertThat(issued.getStatus()).isEqualTo("SENT");
     assertThat(journal.findByInvoice(issued)).hasSize(3);
   }
@@ -1475,6 +1737,151 @@ class CloudShopApplicationIT {
         LocalDate.now(), "Failure test", "1930", "2018", 100)))
         .isInstanceOf(RuntimeException.class);
     assertThat(journal.count()).isZero();
+  }
+
+  @Test
+  void expenseWithOreIsStoredAsNumericAndBookedExactlyInTheDatabase() {
+    se.cloudshop.expense.Expense expense = expenses.createExpense(authorization, new CreateExpenseRequest(
+        LocalDate.now(), "Ore receipt", new BigDecimal("98.72"), new BigDecimal("24.68"), "5420", "1930", null));
+
+    var stored = jdbc.queryForMap("SELECT net_amount, vat_amount, total_amount, net_amount_minor, vat_amount_minor, "
+        + "total_amount_minor FROM expenses WHERE id = ?", expense.getId());
+    assertThat((BigDecimal) stored.get("net_amount")).isEqualByComparingTo("98.72");
+    assertThat((BigDecimal) stored.get("vat_amount")).isEqualByComparingTo("24.68");
+    assertThat((BigDecimal) stored.get("total_amount")).isEqualByComparingTo("123.40");
+    assertThat(((Number) stored.get("total_amount_minor")).longValue()).isEqualTo(12_340L);
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'expenses' "
+        + "AND column_name = 'net_amount'", String.class)).isEqualTo("numeric:19:2");
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '5420'",
+        Long.class, expense.getId())).isEqualTo(9_872L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '2641'",
+        Long.class, expense.getId())).isEqualTo(2_468L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '1930'",
+        Long.class, expense.getId())).isEqualTo(12_340L);
+    assertThat(expenses.getExpenses(authorization).stream()
+        .filter(row -> row.getId().equals(expense.getId())).findFirst().orElseThrow().getTotalAmount())
+        .isEqualByComparingTo("123.40");
+
+    // The database guard refuses an ore shadow that contradicts the kronor amount.
+    assertThatThrownBy(() -> jdbc.update("UPDATE expenses SET net_amount_minor = 9873 WHERE id = ?", expense.getId()))
+        .hasMessageContaining("Invalid operational money values");
+    assertThatThrownBy(() -> expenses.createExpense(authorization, new CreateExpenseRequest(
+        LocalDate.now(), "Sub-ore", new BigDecimal("1.001"), BigDecimal.ZERO, "5420", "1930", null)))
+        .hasMessageContaining("at most two decimals");
+  }
+
+  @Test
+  void supplierInvoiceWithOreIsStoredPaidAndReconciledExactlyInTheDatabase() throws Exception {
+    Supplier supplier = suppliers.save(new Supplier("Ore supplier", "ore@example.invalid", "", "", ""));
+    SupplierInvoice invoice = supplierController.createSupplierInvoice(authorization, new CreateSupplierInvoiceRequest(
+        supplier.getId(), LocalDate.now(), LocalDate.now().plusDays(30), "Ore invoice", "ORE-1",
+        new BigDecimal("1250.50"), new BigDecimal("250.10"), "5420", false, "", "", ""));
+    supplierController.updateSupplierInvoiceStatus(authorization, invoice.getId(),
+        new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.now(), new BigDecimal("100.25"), "BANK-ORE"));
+
+    var stored = jdbc.queryForMap("SELECT total_amount, vat_amount, net_amount, paid_amount, total_amount_minor, "
+        + "paid_amount_minor, status FROM supplier_invoices WHERE id = ?", invoice.getId());
+    assertThat((BigDecimal) stored.get("total_amount")).isEqualByComparingTo("1250.50");
+    assertThat((BigDecimal) stored.get("net_amount")).isEqualByComparingTo("1000.40");
+    assertThat((BigDecimal) stored.get("paid_amount")).isEqualByComparingTo("100.25");
+    assertThat(((Number) stored.get("paid_amount_minor")).longValue()).isEqualTo(10_025L);
+    assertThat(stored.get("status")).isEqualTo("partial");
+    assertThat(jdbc.queryForObject("SELECT amount FROM supplier_invoice_payments WHERE supplier_invoice_id = ?",
+        BigDecimal.class, invoice.getId())).isEqualByComparingTo("100.25");
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'supplier_invoice_payments' "
+        + "AND column_name = 'amount'", String.class)).isEqualTo("numeric:19:2");
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE supplier_invoice_id = ? "
+        + "AND account_number = '2440' AND credit_minor > 0", Long.class, invoice.getId())).isEqualTo(125_050L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE supplier_invoice_id = ? "
+        + "AND account_number = '2641'", Long.class, invoice.getId())).isEqualTo(25_010L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE supplier_invoice_id = ? "
+        + "AND account_number = '1930'", Long.class, invoice.getId())).isEqualTo(10_025L);
+
+    var headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var aging = new ObjectMapper().readTree(http.exchange("/payables/aging?asOf=" + LocalDate.now(),
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody());
+    assertThat(aging.path("totalOutstanding").decimalValue()).isEqualByComparingTo("1150.25");
+    assertThat(aging.path("invoices").get(0).path("remainingAmount").decimalValue()).isEqualByComparingTo("1150.25");
+    var payables = subledgerControl().path("accounts").get(1);
+    assertThat(payables.path("accountNumber").asText()).isEqualTo("2440");
+    assertThat(payables.path("status").asText()).isEqualTo("MATCHED");
+    assertThat(payables.path("ledgerBalance").decimalValue()).isEqualByComparingTo("1150.25");
+
+    // The database guard refuses an ore shadow that contradicts the kronor amount, and a third decimal is refused.
+    assertThatThrownBy(() -> jdbc.update("UPDATE supplier_invoices SET paid_amount_minor = 10026 WHERE id = ?", invoice.getId()))
+        .hasMessageContaining("Invalid operational money values");
+    assertThatThrownBy(() -> supplierController.updateSupplierInvoiceStatus(authorization, invoice.getId(),
+        new UpdateSupplierInvoiceStatusRequest("paid", LocalDate.now(), new BigDecimal("1.001"), "BANK-3D")))
+        .hasMessageContaining("at most two decimals");
+  }
+
+  @Test
+  void cardPurchaseWithOreIsStoredAndBookedExactlyInTheDatabase() {
+    var purchase = cardPurchaseController.createCardPurchase(authorization, new se.cloudshop.card.CreateCardPurchaseRequest(
+        LocalDate.now(), "Taxi ore", "Ali", "1234", "CARD-ORE", new BigDecimal("61.60"), new BigDecimal("12.32"), "5800", "2890"));
+    var stored = jdbc.queryForMap("SELECT total_amount, vat_amount, net_amount, total_amount_minor FROM card_purchases WHERE id = ?",
+        purchase.getId());
+    assertThat((BigDecimal) stored.get("total_amount")).isEqualByComparingTo("61.60");
+    assertThat((BigDecimal) stored.get("net_amount")).isEqualByComparingTo("49.28");
+    assertThat(((Number) stored.get("total_amount_minor")).longValue()).isEqualTo(6_160L);
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'card_purchases' "
+        + "AND column_name = 'total_amount'", String.class)).isEqualTo("numeric:19:2");
+
+    var booked = cardPurchaseController.bookCardPurchaseAsExpense(authorization, purchase.getId());
+    assertThat(booked.getStatus()).isEqualTo("booked");
+    assertThat(jdbc.queryForObject("SELECT total_amount_minor FROM expenses WHERE id = ?", Long.class,
+        booked.getBookedExpenseId())).isEqualTo(6_160L);
+    assertThat(jdbc.queryForObject("SELECT credit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '2890'",
+        Long.class, booked.getBookedExpenseId())).isEqualTo(6_160L);
+    assertThat(jdbc.queryForObject("SELECT debit_minor FROM journal_entries WHERE expense_id = ? AND account_number = '2641'",
+        Long.class, booked.getBookedExpenseId())).isEqualTo(1_232L);
+
+    assertThatThrownBy(() -> jdbc.update("UPDATE card_purchases SET total_amount_minor = 6161 WHERE id = ?", purchase.getId()))
+        .hasMessageContaining("Invalid operational money values");
+  }
+
+  @Test
+  void bankRowWithOreReconcilesAndDoesNotBlockPeriodClose() throws Exception {
+    LocalDate day = LocalDate.now();
+    expenses.createExpense(authorization, new CreateExpenseRequest(day, "Kaffe ore", new BigDecimal("98.72"),
+        new BigDecimal("24.68"), "5420", "1930",
+        new se.cloudshop.bank.BankImportRow("ore-row-1", day, "Kaffe", "ref", new BigDecimal("-123.40"))));
+
+    assertThat(jdbc.queryForObject("SELECT amount FROM bank_reconciliation_entries WHERE bank_row_id = 'ore-row-1'",
+        BigDecimal.class)).isEqualByComparingTo("-123.40");
+    assertThat(jdbc.queryForObject("SELECT amount_minor FROM bank_reconciliation_entries WHERE bank_row_id = 'ore-row-1'",
+        Long.class)).isEqualTo(-12_340L);
+    assertThat(jdbc.queryForObject("SELECT data_type || ':' || numeric_precision || ':' || numeric_scale "
+        + "FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'bank_reconciliation_entries' "
+        + "AND column_name = 'amount'", String.class)).isEqualTo("numeric:19:2");
+
+    var headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var report = new ObjectMapper().readTree(http.exchange("/bank-reconciliations/report",
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody());
+    assertThat(report.path("ledgerMovement").decimalValue()).isEqualByComparingTo("-123.40");
+    assertThat(report.path("reconciledMovement").decimalValue()).isEqualByComparingTo("-123.40");
+    assertThat(report.path("difference").decimalValue()).isEqualByComparingTo("0");
+    assertThat(report.path("criticalIssueCount").asInt()).isZero();
+
+    var check = periodLocks.checkPeriod(day);
+    assertThat(check.bankReconciliationDifference()).isEqualByComparingTo("0");
+    assertThat(check.blockers()).noneMatch(message -> message.toLowerCase().contains("oren"));
+    var response = http.exchange("/accounting-period/close-check?lockedThroughDate=" + day,
+        org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+    // A third decimal on a bank row is refused, and the database refuses a contradicting ore shadow.
+    assertThatThrownBy(() -> expenses.createExpense(authorization, new CreateExpenseRequest(day, "Tre decimaler",
+        new BigDecimal("1.00"), new BigDecimal("0.25"), "5420", "1930",
+        new se.cloudshop.bank.BankImportRow("ore-row-2", day, "Tre", "ref", new BigDecimal("-1.255")))))
+        .isInstanceOf(ResponseStatusException.class);
+    assertThatThrownBy(() -> jdbc.update("UPDATE bank_reconciliation_entries SET amount_minor = -12341 WHERE bank_row_id = 'ore-row-1'"))
+        .hasMessageContaining("Invalid operational money values");
   }
 
   @Test
@@ -1511,7 +1918,7 @@ class CloudShopApplicationIT {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     Order partial = invoices.markInvoiceAsPaid(authorization, id,
         new MarkInvoicePaidRequest(LocalDate.now(), 50, "partial"));
-    assertThat(partial.getRemainingAmount()).isEqualTo(75);
+    assertThat(partial.getRemainingAmount()).isEqualByComparingTo("75");
     assertThat(partial.getStatus()).isEqualTo("PARTIALLY_PAID");
     Order paid = invoices.markInvoiceAsPaid(authorization, id,
         new MarkInvoicePaidRequest(LocalDate.now(), 75, "final"));
@@ -1814,11 +2221,11 @@ class CloudShopApplicationIT {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "first"));
     invoices.markInvoiceAsPaid(authorization, id,
-        new MarkInvoicePaidRequest(LocalDate.now(), null, "remaining"));
+        new MarkInvoicePaidRequest(LocalDate.now(), (Integer) null, "remaining"));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(125);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("125");
     assertThat(saved.getStatus()).isEqualTo("PAID");
-    assertThat(saved.getPayments()).extracting(payment -> payment.getAmount()).containsExactlyInAnyOrder(50, 75);
+    assertThat(saved.getPayments()).extracting(payment -> payment.getAmount().intValueExact()).containsExactlyInAnyOrder(50, 75);
     assertThat(journal.count()).isEqualTo(7);
     assertBalanced();
   }
@@ -1829,9 +2236,9 @@ class CloudShopApplicationIT {
     Long id = refundableInvoice();
     invoices.markInvoiceRefunded(authorization, id, new MarkInvoiceRefundRequest(LocalDate.now(), 50, "first"));
     invoices.markInvoiceRefunded(authorization, id,
-        new MarkInvoiceRefundRequest(LocalDate.now(), null, "remaining"));
+        new MarkInvoiceRefundRequest(LocalDate.now(), (Integer) null, "remaining"));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getRefundedAmount()).isEqualTo(125);
+    assertThat(saved.getRefundedAmount()).isEqualByComparingTo("125");
     assertThat(saved.getRefundableAmount()).isZero();
     assertThat(journal.count()).isEqualTo(12);
     assertBalanced();
@@ -1865,7 +2272,7 @@ class CloudShopApplicationIT {
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "first")),
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 75, "second")));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(125);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("125");
     assertThat(saved.getPayments()).hasSize(2);
     assertThat(saved.getStatus()).isEqualTo("PAID");
     assertThat(journal.count()).isEqualTo(7);
@@ -1881,7 +2288,7 @@ class CloudShopApplicationIT {
         () -> assertThatThrownBy(() -> invoices.markInvoiceAsPaid(authorization, id, payment))
             .isInstanceOfSatisfying(ResponseStatusException.class,
                 error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT)));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(orders.findById(id).orElseThrow().getPayments()).hasSize(1);
     assertThat(journal.count()).isEqualTo(5);
     assertBalanced();
@@ -1895,7 +2302,7 @@ class CloudShopApplicationIT {
         () -> assertThatThrownBy(() -> invoices.markInvoiceAsPaid(authorization, id,
             new MarkInvoicePaidRequest(LocalDate.now(), 75, "second")))
             .hasMessageContaining("greater than remaining amount"));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(75);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("75");
     assertThat(journal.count()).isEqualTo(5);
     assertBalanced();
   }
@@ -1909,7 +2316,7 @@ class CloudShopApplicationIT {
         () -> assertThatThrownBy(() -> invoices.markInvoiceRefunded(authorization, id,
             new MarkInvoiceRefundRequest(LocalDate.now(), 75, "second")))
             .hasMessageContaining("greater than refundable amount"));
-    assertThat(orders.findById(id).orElseThrow().getRefundedAmount()).isEqualTo(75);
+    assertThat(orders.findById(id).orElseThrow().getRefundedAmount()).isEqualByComparingTo("75");
     assertThat(journal.count()).isEqualTo(entries + 2);
     assertBalanced();
   }
@@ -2062,6 +2469,39 @@ class CloudShopApplicationIT {
     assertBalanced();
   }
 
+  @Test
+  void invoiceWithOreIsIssuedPaidCreditedAndRefundedExactlyInTheDatabase() {
+    product.setPrice(new BigDecimal("49.30"));
+    products.save(product);
+    Order draft = invoices.createInvoice(authorization, new CreateOrderRequest("Ore customer", null, product.getId(), 3));
+    // 3 x 49.30 = 147.90 net; 25 % VAT = 36.975 -> 36.98 (rounded once per invoice, half up).
+    assertThat(draft.getNetAmount()).isEqualByComparingTo("147.90");
+    assertThat(draft.getVatAmount()).isEqualByComparingTo("36.98");
+    assertThat(draft.getTotalAmount()).isEqualByComparingTo("184.88");
+    Long id = invoices.markInvoiceAsSent(authorization, draft.getId()).getId();
+
+    invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), new BigDecimal("84.87"), "first ore payment"));
+    Order partial = invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), (BigDecimal) null, "rest"));
+    assertThat(partial.getStatus()).isEqualTo("PAID");
+    assertThat(partial.getPayments()).extracting(payment -> payment.getAmount().toPlainString())
+        .containsExactlyInAnyOrder("84.87", "100.01");
+    assertThat(jdbc.queryForObject("SELECT paid_amount FROM customer_orders WHERE id = ?", BigDecimal.class, id))
+        .isEqualByComparingTo("184.88");
+    assertThat(jdbc.queryForObject("SELECT paid_amount_minor FROM customer_orders WHERE id = ?", Long.class, id))
+        .isEqualTo(18_488L);
+    assertThatThrownBy(() -> invoices.markInvoiceAsPaid(authorization, id,
+        new MarkInvoicePaidRequest(LocalDate.now(), new BigDecimal("0.001"), "three decimals")))
+        .isInstanceOf(ResponseStatusException.class);
+
+    Order credit = invoices.createCreditInvoice(authorization, id);
+    assertThat(credit.getTotalAmount()).isEqualByComparingTo("-184.88");
+    invoices.markInvoiceRefunded(authorization, id, new MarkInvoiceRefundRequest(LocalDate.now(), new BigDecimal("0.88"), "ore refund"));
+    Order refunded = orders.findById(id).orElseThrow();
+    assertThat(refunded.getRefundedAmount()).isEqualByComparingTo("0.88");
+    assertThat(refunded.getRefundableAmount()).isEqualByComparingTo("184.00");
+    assertBalanced();
+  }
+
   private Long refundableInvoice() {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 125, "paid"));
@@ -2075,9 +2515,9 @@ class CloudShopApplicationIT {
     product.setPrice(Integer.MAX_VALUE);
     products.save(product);
     Order credit = invoices.createCreditInvoice(authorization, id);
-    assertThat(credit.getNetAmount()).isEqualTo(-100);
-    assertThat(credit.getVatAmount()).isEqualTo(-25);
-    assertThat(credit.getTotalAmount()).isEqualTo(-125);
+    assertThat(credit.getNetAmount()).isEqualByComparingTo("-100");
+    assertThat(credit.getVatAmount()).isEqualByComparingTo("-25");
+    assertThat(credit.getTotalAmount()).isEqualByComparingTo("-125");
     assertBalanced();
   }
 
@@ -2086,7 +2526,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, LocalDate.now()).getId();
     afterUncommittedWrite(() -> paySupplier(id, 50, "first"), () -> paySupplier(id, 75, "second"));
     SupplierInvoice saved = supplierInvoices.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(125);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("125");
     assertThat(saved.getStatus()).isEqualTo("paid");
     assertThat(saved.getPaymentHistory().lines().count()).isEqualTo(2);
     assertThat(journal.count()).isEqualTo(7);
@@ -2098,7 +2538,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, LocalDate.now()).getId();
     afterUncommittedWrite(() -> paySupplier(id, 50, "same"), () ->
         assertThatThrownBy(() -> paySupplier(id, 50, "same")).hasMessageContaining("already registered"));
-    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(journal.count()).isEqualTo(5);
     assertBalanced();
   }
@@ -2108,7 +2548,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, LocalDate.now()).getId();
     afterUncommittedWrite(() -> paySupplier(id, 100, "first"), () ->
         assertThatThrownBy(() -> paySupplier(id, 50, "second")).hasMessageContaining("remaining amount"));
-    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualTo(100);
+    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("100");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2156,7 +2596,7 @@ class CloudShopApplicationIT {
     Long id = supplierInvoice(125, yesterday).getId();
     settings.lockAccountingThroughDate(yesterday);
     paySupplier(id, 125, "today");
-    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualTo(125);
+    assertThat(supplierInvoices.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("125");
     assertThat(jdbc.queryForObject("SELECT sum(credit) FROM journal_entries WHERE account_number = '1930'", Long.class)).isEqualTo(125);
     assertBalanced();
   }
@@ -2174,7 +2614,7 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"/receivables/aging", "/receivables/aging/export", "/payables/aging", "/payables/aging/export", "/supplier-invoices/export"})
+  @ValueSource(strings = {"/supplier-invoices/export"})
   void oversizedOutstandingBalancesCannotReturnSuccessfulReportOrExport(String path) throws Exception {
     for (int i = 0; i < 2; i++) {
       if (path.startsWith("/receivables")) {
@@ -2193,6 +2633,68 @@ class CloudShopApplicationIT {
     assertThat(new ObjectMapper().readTree(response.getBody()).path("code").asText()).isEqualTo("REPORT_AMOUNT_LIMIT");
     assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION)).isNull();
     assertThat(auditCount()).isEqualTo(before);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"/receivables/aging", "/receivables/aging/export"})
+  void receivablesBeyondTheOldWholeKronaRangeAreReportedExactly(String path) throws Exception {
+    for (int i = 0; i < 2; i++) {
+      product.setPrice(1_200_000_000);
+      products.save(product);
+      invoices.markInvoiceAsSent(authorization, draftWithBuyerAddress().getId());
+    }
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange(path, org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(response.getBody()).contains("3000000000");
+  }
+
+  @Test
+  void journalListIsCompleteJsonWhenExpensesAndSupplierInvoicesAreBooked() throws Exception {
+    expenses.createExpense(authorization, new CreateExpenseRequest(
+        LocalDate.now(), "Json receipt", new BigDecimal("98.72"), new BigDecimal("24.68"), "5420", "1930", null));
+    Long supplierInvoiceId = supplierInvoice(125, LocalDate.now()).getId();
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange("/journal-entries", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    var rows = new ObjectMapper().readTree(response.getBody());
+    assertThat(rows.size()).isEqualTo(6);
+    assertThat(rows.findValues("expense")).anySatisfy(expense -> assertThat(expense.path("totalAmount").decimalValue())
+        .isEqualByComparingTo("123.40"));
+    assertThat(rows.findValues("supplierInvoice")).anySatisfy(invoice -> assertThat(invoice.path("id").asLong())
+        .isEqualTo(supplierInvoiceId));
+  }
+
+  @Test
+  void browserPreflightAllowsPatchStatusChanges() throws Exception {
+    // Invoice, supplier invoice and expense status changes are PATCH; without it a browser
+    // on another origin than the API cannot register a payment at all. java.net.http is used
+    // because the default test client silently drops the Origin header.
+    var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(http.getRootUri() + "/supplier-invoices/1/status"))
+        .method("OPTIONS", java.net.http.HttpRequest.BodyPublishers.noBody())
+        .header("Origin", "http://localhost:5157")
+        .header("Access-Control-Request-Method", "PATCH")
+        .header("Access-Control-Request-Headers", "authorization,content-type")
+        .build();
+    var response = java.net.http.HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(response.headers().firstValue("Access-Control-Allow-Methods").orElse("")).contains("PATCH");
+  }
+
+  @Test
+  void payablesAboveTheOldIntegerLimitAreReportedExactly() throws Exception {
+    supplierInvoice(1_500_000_000, LocalDate.now());
+    supplierInvoice(1_500_000_000, LocalDate.now());
+    HttpHeaders headers = new HttpHeaders();
+    headers.set(HttpHeaders.AUTHORIZATION, authorization);
+    var response = http.exchange("/payables/aging", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(new ObjectMapper().readTree(response.getBody()).path("totalOutstanding").decimalValue())
+        .isEqualByComparingTo("3000000000");
+    var csv = http.exchange("/payables/aging/export", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    assertThat(csv.getBody()).contains("Totalt att betala,3000000000\n");
   }
 
   @ParameterizedTest
@@ -2414,8 +2916,8 @@ class CloudShopApplicationIT {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     sendStripe(stripeEvent(id, "evt_partial", "cs_partial", 5000));
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(50);
-    assertThat(saved.getRemainingAmount()).isEqualTo(75);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("50");
+    assertThat(saved.getRemainingAmount()).isEqualByComparingTo("75");
     assertThat(jdbc.queryForObject("SELECT sum(debit) FROM journal_entries WHERE account_number = '1580'", Long.class)).isEqualTo(50);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM journal_entries WHERE account_number = '1930'", Long.class)).isZero();
     assertThat(stripeEvents.existsById("checkout:cs_partial")).isTrue();
@@ -2434,13 +2936,24 @@ class CloudShopApplicationIT {
   }
 
   @ParameterizedTest
-  @ValueSource(longs = {0, -100, 5001, 214748364800L, Long.MAX_VALUE})
+  @ValueSource(longs = {0, -100, 214748364800L, Long.MAX_VALUE})
   void stripeRejectsUnsupportedAmountsWithoutWrites(long amount) {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     assertThatThrownBy(() -> sendStripe(stripeEvent(id, "evt_bad_amount", "cs_bad_amount", amount)))
         .isInstanceOfSatisfying(ResponseStatusException.class,
             error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
     assertUnpaidStripeInvoice(id);
+  }
+
+  @Test
+  void stripeOreAmountIsBookedExactly() {
+    Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
+    sendStripe(stripeEvent(id, "evt_ore_amount", "cs_ore_amount", 5001));
+    Order paid = orders.findById(id).orElseThrow();
+    assertThat(paid.paidAmountMinorValue()).isEqualTo(5_001L);
+    assertThat(paid.getPaidAmount()).isEqualByComparingTo("50.01");
+    assertThat(paid.getStatus()).isEqualTo("PARTIALLY_PAID");
+    assertBalanced();
   }
 
   @ParameterizedTest
@@ -2464,7 +2977,7 @@ class CloudShopApplicationIT {
     ObjectNode success = stripeEvent(id, "evt_success", "cs_delayed", 12500);
     success.put("type", "checkout.session.async_payment_succeeded");
     sendStripe(success);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(125);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("125");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2477,7 +2990,7 @@ class CloudShopApplicationIT {
     event.put("id", "evt_second");
     event.put("type", "checkout.session.async_payment_succeeded");
     sendStripe(event);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(orders.findById(id).orElseThrow().getPayments()).hasSize(1);
     assertThat(journal.count()).isEqualTo(5);
   }
@@ -2488,7 +3001,7 @@ class CloudShopApplicationIT {
     afterUncommittedWrite(
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "bank")),
         () -> sendStripe(stripeEvent(id, "evt_concurrent", "cs_concurrent", 7500)));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(125);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("125");
     assertThat(orders.findById(id).orElseThrow().getPayments()).hasSize(2);
     assertThat(journal.count()).isEqualTo(7);
     assertBalanced();
@@ -2500,7 +3013,7 @@ class CloudShopApplicationIT {
     afterUncommittedWrite(
         () -> sendStripe(stripeEvent(id, "evt_concurrent_first", "cs_same", 5000)),
         () -> sendStripe(stripeEvent(id, "evt_concurrent_second", "cs_same", 5000)));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2511,7 +3024,7 @@ class CloudShopApplicationIT {
         () -> invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "bank")),
         () -> assertThatThrownBy(() -> sendStripe(stripeEvent(id, "evt_stale", "cs_stale", 12500)))
             .hasMessageContaining("Reconcile manually"));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(stripeEvents.count()).isZero();
     assertThat(journal.count()).isEqualTo(5);
   }
@@ -2526,7 +3039,7 @@ class CloudShopApplicationIT {
     assertUnpaidStripeInvoice(id);
     jdbc.execute("DROP TRIGGER reject_test_credit ON journal_entries");
     sendStripe(event);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(journal.count()).isEqualTo(5);
   }
 
@@ -2555,7 +3068,7 @@ class CloudShopApplicationIT {
     invoices.markInvoiceAsPaid(authorization, id, new MarkInvoicePaidRequest(LocalDate.now(), 50, "bank"));
     orders.updateStripeCheckoutSessionId(id, "cs_new");
     Order saved = orders.findById(id).orElseThrow();
-    assertThat(saved.getPaidAmount()).isEqualTo(50);
+    assertThat(saved.getPaidAmount()).isEqualByComparingTo("50");
     assertThat(saved.getStatus()).isEqualTo("PARTIALLY_PAID");
     assertThat(saved.getPayments()).hasSize(1);
   }
@@ -2604,9 +3117,9 @@ class CloudShopApplicationIT {
   void bankPaymentAndHistoryCommitTogether() {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     invoices.registerBankPayment(authorization, id, bankPayment("bank-test", 50));
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
     assertThat(bankRows.findAll()).singleElement().satisfies(row -> {
-      assertThat(row.getAmount()).isEqualTo(50);
+      assertThat(row.getAmount()).isEqualByComparingTo("50");
       assertThat(row.getStatus()).isEqualTo("booked");
       assertThat(row.getMatchLabel()).isEqualTo("Invoice " + id);
     });
@@ -2674,7 +3187,7 @@ class CloudShopApplicationIT {
   void bankBookingMustMatchFullAmountAndDate(boolean wrongDate) {
     Long id = invoices.markInvoiceAsSent(authorization, draft().getId()).getId();
     var row = bankRow("mismatch", wrongDate ? 50 : 51);
-    var request = new MarkInvoicePaidRequest(wrongDate ? LocalDate.now().plusDays(1) : LocalDate.now(), 50, "ref", row);
+    var request = new MarkInvoicePaidRequest(wrongDate ? LocalDate.now().plusDays(1) : LocalDate.now(), java.math.BigDecimal.valueOf(50), "ref", row);
     assertThatThrownBy(() -> invoices.registerBankPayment(authorization, id, request)).isInstanceOf(ResponseStatusException.class);
     assertThat(bankRows.count()).isZero();
     assertThat(journal.count()).isEqualTo(3);
@@ -2685,7 +3198,7 @@ class CloudShopApplicationIT {
     var request = bankExpense("expense-row");
     var expense = expenses.createBankExpense(authorization, request);
     assertThat(bankRows.findAll()).singleElement().satisfies(row -> {
-      assertThat(row.getAmount()).isEqualTo(-125);
+      assertThat(row.getAmount()).isEqualByComparingTo("-125");
       assertThat(row.getMatchLabel()).isEqualTo("Expense " + expense.getId());
     });
     assertThatThrownBy(() -> expenses.createBankExpense(authorization, request)).isInstanceOf(ResponseStatusException.class);
@@ -2777,7 +3290,7 @@ class CloudShopApplicationIT {
   }
 
   private MarkInvoicePaidRequest bankPayment(String key, int amount) {
-    return new MarkInvoicePaidRequest(LocalDate.now(), amount, "ref", bankRow(key, amount));
+    return new MarkInvoicePaidRequest(LocalDate.now(), java.math.BigDecimal.valueOf(amount), "ref", bankRow(key, amount));
   }
 
   @Test
@@ -2788,7 +3301,7 @@ class CloudShopApplicationIT {
     assertThat(http.postForEntity("/bank-import/invoices/" + id + "/paid", jsonRequest(body), String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
     assertThat(http.postForEntity("/bank-import/invoices/" + id + "/paid", jsonRequest(body), String.class).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     assertThat(bankRows.count()).isEqualTo(1);
-    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualTo(50);
+    assertThat(orders.findById(id).orElseThrow().getPaidAmount()).isEqualByComparingTo("50");
   }
 
   @Test
@@ -2830,7 +3343,7 @@ class CloudShopApplicationIT {
     assertThat(row.getJournalEntryId()).isNotNull();
     var entry = journal.findById(row.getJournalEntryId()).orElseThrow();
     assertThat(entry.getAccountNumber()).isEqualTo("1930");
-    assertThat(entry.getDebit()).isEqualTo(50);
+    assertThat(entry.getDebit()).isEqualByComparingTo(BigDecimal.valueOf(50));
     assertThat(entry.getVoucherDate()).isEqualTo(row.getBankDate());
     assertThat(bankReport.createReport(null, null).criticalIssueCount()).isZero();
   }
@@ -2840,7 +3353,7 @@ class CloudShopApplicationIT {
     expenses.createBankExpense(authorization, bankExpense("linked-expense"));
     var row = bankRows.findAll().getFirst();
     var entry = journal.findById(row.getJournalEntryId()).orElseThrow();
-    assertThat(entry.getCredit()).isEqualTo(125);
+    assertThat(entry.getCredit()).isEqualByComparingTo(BigDecimal.valueOf(125));
     assertThat(entry.getAccountNumber()).isEqualTo("1930");
     assertThat(bankReport.createReport(null, null).criticalIssueCount()).isZero();
     assertThatThrownBy(() -> jdbc.update("DELETE FROM journal_entries WHERE id = ?", entry.getId()))
@@ -3119,7 +3632,7 @@ class CloudShopApplicationIT {
     org.mockito.Mockito.doAnswer(call -> {
       Order invoice = call.getArgument(0);
       assertThat(invoice.getStatus()).isEqualTo("SENT");
-      assertThat(invoice.getRemainingAmount()).isEqualTo(125);
+      assertThat(invoice.getRemainingAmount()).isEqualByComparingTo("125");
       assertThat(invoice.getDocumentSnapshot()).isNotNull();
       assertThat(journal.count()).isEqualTo(3);
       return null;
@@ -3203,13 +3716,13 @@ class CloudShopApplicationIT {
     Order reloaded = orders.findById(created.getId()).orElseThrow();
     assertThat(reloaded.getDocumentSnapshot()).isEqualTo(snapshot);
     assertThat(reloaded.getProduct().getName()).isEqualTo("Changed service");
-    assertThat(reloaded.getNetAmount()).isEqualTo(100);
+    assertThat(reloaded.getNetAmount()).isEqualByComparingTo("100");
     invoices.markInvoiceAsSent(authorization, created.getId());
     var credit = invoices.createCreditInvoice(authorization, created.getId());
     var creditSnapshot = orders.findById(credit.getId()).orElseThrow().getDocumentSnapshot();
     assertThat(creditSnapshot).isNotEqualTo(snapshot);
     assertThat(creditSnapshot.creditedInvoiceNumber()).isEqualTo(created.getInvoiceNumber());
-    assertThat(credit.getTotalAmount()).isEqualTo(-125);
+    assertThat(credit.getTotalAmount()).isEqualByComparingTo("-125");
   }
 
   @Test
@@ -3249,8 +3762,8 @@ class CloudShopApplicationIT {
   }
 
   private void assertBalanced() {
-    assertThat(journal.findAll().stream().mapToLong(JournalEntry::getDebit).sum())
-        .isEqualTo(journal.findAll().stream().mapToLong(JournalEntry::getCredit).sum());
+    assertThat(journal.findAll().stream().mapToLong(JournalEntry::getDebitMinorValue).sum())
+        .isEqualTo(journal.findAll().stream().mapToLong(JournalEntry::getCreditMinorValue).sum());
   }
 
   private void failAudit() {

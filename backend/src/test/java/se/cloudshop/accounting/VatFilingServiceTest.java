@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -204,8 +205,8 @@ class VatFilingServiceTest {
             null,
             7,
             LocalDate.of(2026, 7, 10),
-            1000,
-            900,
+            BigDecimal.valueOf(1000),
+            BigDecimal.valueOf(900),
             "Voucher debit and credit do not balance."
         ))
     ));

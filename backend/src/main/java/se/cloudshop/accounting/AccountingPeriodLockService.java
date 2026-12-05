@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import se.cloudshop.money.ReportMoney;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -151,11 +152,11 @@ public class AccountingPeriodLockService {
     if (unbalancedVoucherCount > 0) {
       blockers.add(unbalancedVoucherCount + " obalanserade verifikat finns i perioden.");
     }
-    if (balanceReport.difference() != 0) {
-      blockers.add("Balansrapporten har differens " + balanceReport.difference() + " SEK.");
+    if (balanceReport.difference().signum() != 0) {
+      blockers.add("Balansrapporten har differens " + ReportMoney.text(balanceReport.difference()) + " SEK.");
     }
-    if (trialBalanceReport.difference() != 0) {
-      blockers.add("Saldobalansen har differens " + trialBalanceReport.difference() + " SEK.");
+    if (trialBalanceReport.difference().signum() != 0) {
+      blockers.add("Saldobalansen har differens " + ReportMoney.text(trialBalanceReport.difference()) + " SEK.");
     }
     if (voucherControlReport.criticalIssueCount() > 0) {
       blockers.add(voucherControlReport.criticalIssueCount() + " kritiska verifikationspunkter finns i perioden.");
@@ -166,8 +167,8 @@ public class AccountingPeriodLockService {
     if (vatProofIncompleteCount > 0) {
       blockers.add(vatProofIncompleteCount + " momsdeklarerade perioder saknar komplett beviskedja.");
     }
-    if (journalIntegrityReport.difference() != 0) {
-      blockers.add("Bokforingskedjans integritetskontroll har differens " + journalIntegrityReport.difference() + " SEK.");
+    if (journalIntegrityReport.difference().signum() != 0) {
+      blockers.add("Bokforingskedjans integritetskontroll har differens " + ReportMoney.text(journalIntegrityReport.difference()) + " SEK.");
     }
     if (journalIntegrityReport.missingEvidenceCount() > 0) {
       blockers.add(journalIntegrityReport.missingEvidenceCount() + " bokforingsrader saknar tydlig kallkoppling i integritetskedjan.");
@@ -212,17 +213,17 @@ public class AccountingPeriodLockService {
     if (bankReconciliationReport.warningIssueCount() > 0) {
       warnings.add(bankReconciliationReport.warningIssueCount() + " bankavstamningsvarningar finns i perioden.");
     }
-    if (receivablesReport.totalOutstanding() > 0) {
-      warnings.add(receivablesReport.invoiceCount() + " oppna kundfakturor finns vid periodlasning, totalt " + receivablesReport.totalOutstanding() + " SEK.");
+    if (receivablesReport.totalOutstanding().signum() > 0) {
+      warnings.add(receivablesReport.invoiceCount() + " oppna kundfakturor finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(receivablesReport.totalOutstanding()) + " SEK.");
     }
-    if (receivablesReport.overdueOutstanding() > 0) {
-      warnings.add("Forfallna kundfordringar finns vid periodlasning, totalt " + receivablesReport.overdueOutstanding() + " SEK.");
+    if (receivablesReport.overdueOutstanding().signum() > 0) {
+      warnings.add("Forfallna kundfordringar finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(receivablesReport.overdueOutstanding()) + " SEK.");
     }
-    if (payablesReport.totalOutstanding() > 0) {
-      warnings.add(payablesReport.invoiceCount() + " oppna leverantorsfakturor finns vid periodlasning, totalt " + payablesReport.totalOutstanding() + " SEK.");
+    if (payablesReport.totalOutstanding().signum() > 0) {
+      warnings.add(payablesReport.invoiceCount() + " oppna leverantorsfakturor finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(payablesReport.totalOutstanding()) + " SEK.");
     }
-    if (payablesReport.overdueOutstanding() > 0) {
-      warnings.add("Forfallna leverantorsskulder finns vid periodlasning, totalt " + payablesReport.overdueOutstanding() + " SEK.");
+    if (payablesReport.overdueOutstanding().signum() > 0) {
+      warnings.add("Forfallna leverantorsskulder finns vid periodlasning, totalt " + se.cloudshop.money.ReportMoney.text(payablesReport.overdueOutstanding()) + " SEK.");
     }
     if (lateBookingStats.lateVoucherCount() > 0) {
       warnings.add(lateBookingStats.lateVoucherCount() + " verifikat verkar vara bokforda mer an 35 dagar efter verifikationsdatum. Langsta efterslapning ar " + lateBookingStats.longestLagDays() + " dagar.");
@@ -386,12 +387,12 @@ public class AccountingPeriodLockService {
       int lagDays = Math.toIntExact(ChronoUnit.DAYS.between(voucherDate, createdDate));
       if (lagDays > 35) {
         longestLagDays = Math.max(longestLagDays, lagDays);
-        int debit = reportWholeKrona(entries.stream()
+        java.math.BigDecimal debit = ReportMoney.kronor(entries.stream()
             .mapToLong(JournalEntry::getDebitMinorValue)
-            .reduce(0L, Math::addExact), "senbokförda verifikatens debet");
-        int credit = reportWholeKrona(entries.stream()
+            .reduce(0L, Math::addExact));
+        java.math.BigDecimal credit = ReportMoney.kronor(entries.stream()
             .mapToLong(JournalEntry::getCreditMinorValue)
-            .reduce(0L, Math::addExact), "senbokförda verifikatens kredit");
+            .reduce(0L, Math::addExact));
         String description = entries.stream()
             .map(JournalEntry::getDescription)
             .filter(value -> value != null && !value.isBlank())
@@ -417,14 +418,6 @@ public class AccountingPeriodLockService {
   }
 
   private record LateBookingStats(int lateVoucherCount, int longestLagDays, List<LateBookedVoucher> vouchers) {
-  }
-
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Periodstangningen innehaller oren i " + field + ". Kontrollera underlaget innan perioden stangs.");
-    }
-    return ReportAmounts.reportAmount(amountMinor / 100L);
   }
 
 }

@@ -94,8 +94,8 @@ class OrderControllerTest {
         "Bearer " + authHeaderToken(), new CreateOrderRequest("Ali", null, 1L, 1));
 
     assertThat(invoice.getVatPercent()).isEqualTo(12);
-    assertThat(invoice.getVatAmount()).isEqualTo(120);
-    assertThat(invoice.getTotalAmount()).isEqualTo(1120);
+    assertThat(invoice.getVatAmount()).isEqualByComparingTo("120");
+    assertThat(invoice.getTotalAmount()).isEqualByComparingTo("1120");
   }
 
   @Test
@@ -115,20 +115,20 @@ class OrderControllerTest {
   @Test
   void markInvoicePaidRejectsAlreadyFullyPaidInvoice() {
     Order paidInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    paidInvoice.registerPayment(paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount(), "Bank");
+    paidInvoice.registerPaymentMinor(paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue(), "Bank");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(paidInvoice));
 
     assertThatThrownBy(() -> orderController.markInvoiceAsPaid("Bearer " + authHeaderToken(), 1L, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Invoice is already fully paid");
 
-    verify(accountingService, never()).createPaymentEntries(paidInvoice, paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount());
+    verify(accountingService, never()).createPaymentEntriesMinor(paidInvoice, paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue());
   }
 
   @Test
   void markInvoiceSentRejectsPaidInvoice() {
     Order paidInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    paidInvoice.registerPayment(paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount(), "Bank");
+    paidInvoice.registerPaymentMinor(paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue(), "Bank");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(paidInvoice));
 
     assertThatThrownBy(() -> orderController.markInvoiceAsSent("Bearer " + authHeaderToken(), 1L))
@@ -232,14 +232,14 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Draft invoices must be marked as sent before payment can be registered");
 
-    verify(accountingService, never()).createPaymentEntries(draftInvoice, draftInvoice.getInvoiceDate(), draftInvoice.getTotalAmount());
+    verify(accountingService, never()).createPaymentEntriesMinor(draftInvoice, draftInvoice.getInvoiceDate(), draftInvoice.totalAmountMinorValue());
   }
 
   @Test
   void markInvoicePaidRejectsDuplicatePaymentOnSameInvoice() {
     Order sentInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
     sentInvoice.setStatus("SENT");
-    sentInvoice.registerPayment(sentInvoice.getInvoiceDate(), 100, "SWISH-123");
+    sentInvoice.registerPaymentMinor(sentInvoice.getInvoiceDate(), 10000L, "SWISH-123");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(sentInvoice));
 
     assertThatThrownBy(() -> orderController.markInvoiceAsPaid(
@@ -250,7 +250,7 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("payment is already registered");
 
-    verify(accountingService, never()).createPaymentEntries(sentInvoice, sentInvoice.getInvoiceDate(), 100);
+    verify(accountingService, never()).createPaymentEntriesMinor(sentInvoice, sentInvoice.getInvoiceDate(), 10000L);
     verify(orderRepository, never()).save(sentInvoice);
   }
 
@@ -270,7 +270,7 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("payment is already registered");
 
-    verify(accountingService).createPaymentEntries(sentInvoice, sentInvoice.getInvoiceDate(), 100);
+    verify(accountingService).createPaymentEntriesMinor(sentInvoice, sentInvoice.getInvoiceDate(), 10000L);
     verify(auditService, never()).record(
         org.mockito.ArgumentMatchers.eq("payment"),
         org.mockito.ArgumentMatchers.eq("invoice"),
@@ -297,7 +297,7 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Payment reference is required");
 
-    verify(accountingService, never()).createPaymentEntries(sentInvoice, sentInvoice.getInvoiceDate(), 100);
+    verify(accountingService, never()).createPaymentEntriesMinor(sentInvoice, sentInvoice.getInvoiceDate(), 10000L);
     verify(orderRepository, never()).save(sentInvoice);
   }
 
@@ -315,7 +315,7 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Payment date is required");
 
-    verify(accountingService, never()).createPaymentEntries(sentInvoice, sentInvoice.getInvoiceDate(), 100);
+    verify(accountingService, never()).createPaymentEntriesMinor(sentInvoice, sentInvoice.getInvoiceDate(), 10000L);
     verify(orderRepository, never()).save(sentInvoice);
   }
 
@@ -330,13 +330,13 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Credit invoices and credited invoices cannot receive normal customer payments");
 
-    verify(accountingService, never()).createPaymentEntries(creditInvoice, creditInvoice.getInvoiceDate(), creditInvoice.getTotalAmount());
+    verify(accountingService, never()).createPaymentEntriesMinor(creditInvoice, creditInvoice.getInvoiceDate(), creditInvoice.totalAmountMinorValue());
   }
 
   @Test
   void sendInvoiceEmailKeepsPaidStatus() {
     Order paidInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    paidInvoice.registerPayment(paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount(), "Bank");
+    paidInvoice.registerPaymentMinor(paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue(), "Bank");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(paidInvoice));
     when(orderRepository.saveAndFlush(paidInvoice)).thenReturn(paidInvoice);
 
@@ -349,7 +349,7 @@ class OrderControllerTest {
   @Test
   void sendInvoiceEmailDoesNotRecordSentHistoryWhenSmtpFails() {
     Order paidInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    paidInvoice.registerPayment(paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount(), "Bank");
+    paidInvoice.registerPaymentMinor(paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue(), "Bank");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(paidInvoice));
     when(orderRepository.saveAndFlush(paidInvoice)).thenReturn(paidInvoice);
     doThrow(new RuntimeException("SMTP unavailable")).when(invoiceEmailService).sendInvoice(paidInvoice);
@@ -396,20 +396,20 @@ class OrderControllerTest {
   @Test
   void refundInvoiceRequiresCreditedInvoice() {
     Order paidInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    paidInvoice.registerPayment(paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount(), "Bank");
+    paidInvoice.registerPaymentMinor(paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue(), "Bank");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(paidInvoice));
 
     assertThatThrownBy(() -> orderController.markInvoiceRefunded("Bearer " + authHeaderToken(), 1L, null))
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Only credited invoices can be refunded");
 
-    verify(accountingService, never()).createRefundEntries(paidInvoice, paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount());
+    verify(accountingService, never()).createRefundEntriesMinor(paidInvoice, paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue());
   }
 
   @Test
   void refundInvoiceRegistersRefundForCreditedInvoice() {
     Order creditedInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    creditedInvoice.registerPayment(creditedInvoice.getInvoiceDate(), creditedInvoice.getTotalAmount(), "Bank");
+    creditedInvoice.registerPaymentMinor(creditedInvoice.getInvoiceDate(), creditedInvoice.totalAmountMinorValue(), "Bank");
     creditedInvoice.setStatus("CREDITED");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(creditedInvoice));
     when(orderRepository.save(creditedInvoice)).thenReturn(creditedInvoice);
@@ -420,14 +420,14 @@ class OrderControllerTest {
         "Bank refund"
     ));
 
-    verify(accountingService).createRefundEntries(creditedInvoice, creditedInvoice.getInvoiceDate(), creditedInvoice.getTotalAmount());
+    verify(accountingService).createRefundEntriesMinor(creditedInvoice, creditedInvoice.getInvoiceDate(), creditedInvoice.totalAmountMinorValue());
     verify(orderRepository).save(creditedInvoice);
   }
 
   @Test
   void refundInvoiceRequiresExplicitRefundDate() {
     Order creditedInvoice = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
-    creditedInvoice.registerPayment(creditedInvoice.getInvoiceDate(), creditedInvoice.getTotalAmount(), "Bank");
+    creditedInvoice.registerPaymentMinor(creditedInvoice.getInvoiceDate(), creditedInvoice.totalAmountMinorValue(), "Bank");
     creditedInvoice.setStatus("CREDITED");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(creditedInvoice));
 
@@ -439,7 +439,7 @@ class OrderControllerTest {
         .isInstanceOf(ResponseStatusException.class)
         .hasMessageContaining("Refund date is required");
 
-    verify(accountingService, never()).createRefundEntries(creditedInvoice, creditedInvoice.getInvoiceDate(), creditedInvoice.getTotalAmount());
+    verify(accountingService, never()).createRefundEntriesMinor(creditedInvoice, creditedInvoice.getInvoiceDate(), creditedInvoice.totalAmountMinorValue());
     verify(orderRepository, never()).save(creditedInvoice);
   }
 
@@ -459,7 +459,7 @@ class OrderControllerTest {
   }
 
   @Test
-  void createCreditInvoiceStopsWhenOriginalMinorShadowContainsOre() {
+  void createCreditInvoiceStopsWhenOriginalMinorShadowContradictsAmount() {
     Order original = new Order("Ali", new Product("PT", "Training", 1000), java.time.Instant.now());
     original.setStatus("SENT");
     setOrderId(original, 1L);
@@ -467,8 +467,7 @@ class OrderControllerTest {
     when(orderRepository.findById(1L)).thenReturn(Optional.of(original));
 
     assertThatThrownBy(() -> orderController.createCreditInvoice("Bearer " + authHeaderToken(), 1L))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+        .isInstanceOf(OrderMoneyIntegrityException.class);
 
     verify(orderRepository, never()).save(org.mockito.ArgumentMatchers.any(Order.class));
     verify(accountingService, never()).createCreditInvoiceEntries(org.mockito.ArgumentMatchers.any(Order.class));

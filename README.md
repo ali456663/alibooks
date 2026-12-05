@@ -53,6 +53,8 @@ Backend:
 ## Local Development
 
 For a step-by-step local startup and MVP test flow, see [docs/kom-igang-snabbt.md](docs/kom-igang-snabbt.md).
+
+To run AliBooks for real bookkeeping on your own computer (no cloud cost, verified daily backups), see [docs/lokal-drift.md](docs/lokal-drift.md).
 For manual MVP testing, see [docs/mvp-testprotokoll.md](docs/mvp-testprotokoll.md).
 For the remaining big steps and priorities, see [docs/roadmap-kvar.md](docs/roadmap-kvar.md).
 For the first cloud go-live flow, see [docs/go-live-checklista.md](docs/go-live-checklista.md).

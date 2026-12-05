@@ -16,9 +16,12 @@ import se.cloudshop.audit.AuditService;
 import se.cloudshop.auth.AuthHeader;
 import se.cloudshop.expense.Expense;
 import se.cloudshop.expense.ExpenseRepository;
+import se.cloudshop.money.RequestMoney;
 
 @RestController
 public class CardPurchaseController {
+
+  private static final long MAX_AMOUNT_MINOR = Integer.MAX_VALUE * 100L;
 
   private final AuthHeader authHeader;
   private final CardPurchaseRepository cardPurchaseRepository;
@@ -63,10 +66,15 @@ public class CardPurchaseController {
     if (clean(request.merchantName()).isBlank()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Merchant name is required.");
     }
-    if (request.totalAmount() <= 0) {
+    long totalMinor = RequestMoney.minor(request.totalAmount(), "Total amount");
+    long vatMinor = RequestMoney.minor(request.vatAmount() == null ? java.math.BigDecimal.ZERO : request.vatAmount(), "VAT amount");
+    if (totalMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Total amount must be greater than zero.");
     }
-    if (request.vatAmount() < 0 || request.vatAmount() > request.totalAmount()) {
+    if (totalMinor > MAX_AMOUNT_MINOR) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Total amount is above the supported limit.");
+    }
+    if (vatMinor < 0 || vatMinor > totalMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VAT must be between zero and total amount.");
     }
 
@@ -77,13 +85,13 @@ public class CardPurchaseController {
         clean(request.cardHolder()),
         cleanCardLast4(request.cardLast4()),
         clean(request.reference()),
-        request.totalAmount(),
-        request.vatAmount(),
+        totalMinor,
+        vatMinor,
         defaultValue(request.category(), "5420"),
         defaultValue(request.clearingAccount(), "2890")
     ));
 
-    auditService.record("card_purchase", "card_purchase", purchase.getId(), "created", purchase.getReference(), "Card purchase received for review", purchase.getTotalAmount(), authorizationHeader);
+    auditService.record("card_purchase", "card_purchase", purchase.getId(), "created", purchase.getReference(), "Card purchase received for review" + RequestMoney.exactNote(totalMinor), RequestMoney.auditKronor(totalMinor), authorizationHeader);
     return purchase;
   }
 
@@ -101,44 +109,28 @@ public class CardPurchaseController {
       return purchase;
     }
 
-    int totalAmount = wholeKrona(purchase.getTotalAmountMinor(), purchase.getTotalAmount(), "kortköpets totalbelopp");
-    int netAmount = wholeKrona(purchase.getNetAmountMinor(), purchase.getNetAmount(), "kortköpets nettobelopp");
-    int vatAmount = wholeKrona(purchase.getVatAmountMinor(), purchase.getVatAmount(), "kortköpets momsbelopp");
+    long totalMinor = purchase.getTotalAmountMinorValue();
+    long netMinor = purchase.getNetAmountMinorValue();
+    long vatMinor = purchase.getVatAmountMinorValue();
+    if (netMinor + vatMinor != totalMinor || netMinor < 0 || vatMinor < 0) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "Card purchase net and VAT do not add up to the total. Run the money verifier before booking.");
+    }
     accountingService.requireUnlockedAccountingDate(purchase.getPurchaseDate());
-    Expense expense = expenseRepository.save(new Expense(
+    Expense expense = expenseRepository.save(Expense.ofMinor(
         purchase.getPurchaseDate(),
         "Kortkop: " + purchase.getMerchantName(),
-        netAmount,
-        vatAmount,
+        netMinor,
+        vatMinor,
         purchase.getCategory(),
         defaultValue(purchase.getClearingAccount(), "2890")
     ));
     accountingService.createExpenseEntries(expense);
     purchase.markBooked(expense.getId());
     CardPurchase savedPurchase = cardPurchaseRepository.save(purchase);
-    auditService.record("card_purchase", "card_purchase", savedPurchase.getId(), "booked", savedPurchase.getReference(), "Card purchase booked as expense " + expense.getId(),
-        totalAmount, authorizationHeader);
+    auditService.record("card_purchase", "card_purchase", savedPurchase.getId(), "booked", savedPurchase.getReference(), "Card purchase booked as expense " + expense.getId()
+        + RequestMoney.exactNote(totalMinor), RequestMoney.auditKronor(totalMinor), authorizationHeader);
     return savedPurchase;
-  }
-
-  private int wholeKrona(Long amountMinor, int legacyAmount, String field) {
-    long valueMinor;
-    try {
-      valueMinor = amountMinor == null ? Math.multiplyExact((long) legacyAmount, 100L) : amountMinor;
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " ligger utanför det belopp som bokföringen kan representera.");
-    }
-    if (valueMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " innehåller ören som bokföringen inte kan representera.");
-    }
-    long wholeKrona = valueMinor / 100L;
-    if (wholeKrona < Integer.MIN_VALUE || wholeKrona > Integer.MAX_VALUE) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          field + " ligger utanför det belopp som bokföringen kan representera.");
-    }
-    return (int) wholeKrona;
   }
 
   private String clean(String value) {

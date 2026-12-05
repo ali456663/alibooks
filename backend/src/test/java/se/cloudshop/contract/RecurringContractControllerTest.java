@@ -143,8 +143,8 @@ class RecurringContractControllerTest {
         "Bearer " + authHeaderToken(), 5L);
 
     assertThat(invoice.getVatPercent()).isEqualTo(6);
-    assertThat(invoice.getVatAmount()).isEqualTo(60);
-    assertThat(invoice.getTotalAmount()).isEqualTo(1060);
+    assertThat(invoice.getVatAmount()).isEqualByComparingTo("60");
+    assertThat(invoice.getTotalAmount()).isEqualByComparingTo("1060");
     verify(orderRepository, org.mockito.Mockito.times(2)).save(any());
     verify(auditService).record(
         eq("invoice"),

@@ -21,6 +21,21 @@ Lokal MVP betyder att appen fungerar pa utvecklingsdatorn. Skarp drift betyder a
 | AI och data | AI-sakert lage anvands och extern AI far bara minimerad eller anonymiserad data. | Personnummer, adress, telefon eller e-post skickas till extern AI. |
 | Redovisningspaket | SIE, huvudbok, saldobalans, resultat, balans, momsrapport och arsarkiv kan exporteras till konsult. | Data ar last i appen utan granskningsbar export. |
 
+## Lokal drift i stallet for moln
+
+Kors AliBooks for riktig bokforing pa egen dator ([lokal-drift.md](lokal-drift.md))
+galler inte Dockerhub, EC2 och RDS. Da galler i stallet:
+
+| Omrade | Bevis | Stoppsignal |
+| --- | --- | --- |
+| Drift-konfiguration | `npm run check:drift` ar gron (bara 127.0.0.1, ingen databasport, MFA, inga standardhemligheter). | Port oppen mot natverket eller MFA avslagen. |
+| Backup | `sh scripts/drift-backup.sh` slutar med "restore evidence recorded" och en krypterad andra kopia som gar att dekryptera. | `BACKUP FAILED` eller ingen andra kopia utanfor datorn. |
+| Daglig backup | Schemalagd med `scripts/drift-schedule-backup.ps1` och loggen visar lyckade korningar. | Ingen backup de senaste dagarna. |
+| Pengakontroll | `productionBookkeepingReady` ar sann i systemstatus. | Avvikelser i pengakontrollen eller ingen verifierad backup. |
+| Redovisningskonsult | Undertecknat [underlag](underlag-redovisningskonsult.md). | Avrundning eller konto 3740 inte bekraftat. |
+
+Stripe och SMTP behover bara verifieras om de anvands.
+
 ## Kommandoordning
 
 Kor fran projektets rotmapp:

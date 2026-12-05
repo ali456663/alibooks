@@ -70,8 +70,8 @@ public class AccountingExportController {
       csv.append(escape(entry.getDescription())).append(",");
       long debitMinor = entry.getDebitMinorValue();
       long creditMinor = entry.getCreditMinorValue();
-      csv.append(reportWholeKrona(debitMinor, "journalexportens debet")).append(",");
-      csv.append(reportWholeKrona(creditMinor, "journalexportens kredit")).append(",");
+      csv.append(se.cloudshop.money.RequestMoney.csv(debitMinor)).append(",");
+      csv.append(se.cloudshop.money.RequestMoney.csv(creditMinor)).append(",");
       csv.append(debitMinor).append(",");
       csv.append(creditMinor).append(",");
       csv.append(escape(entry.getIntegrityHash())).append("\n");
@@ -202,17 +202,17 @@ public class AccountingExportController {
     csv.append("Kritiska momspunkter,").append(report.vatCriticalIssues()).append("\n");
     csv.append("Kritiska kontotecken,").append(report.accountSignCriticalIssues()).append("\n");
     csv.append("Kontotecken varningar,").append(report.accountSignWarningIssues()).append("\n");
-    csv.append("Bankdifferens,").append(report.bankReconciliationDifference()).append("\n");
+    csv.append("Bankdifferens,").append(se.cloudshop.money.ReportMoney.text(report.bankReconciliationDifference())).append("\n");
     csv.append("Kritiska bankavstamningspunkter,").append(report.bankReconciliationCriticalIssues()).append("\n");
     csv.append("Bankavstamningsvarningar,").append(report.bankReconciliationWarningIssues()).append("\n");
     csv.append("Oppna kundfakturor,").append(report.receivablesInvoiceCount()).append("\n");
-    csv.append("Kundfordringar totalt,").append(report.receivablesTotalOutstanding()).append("\n");
-    csv.append("Forfallna kundfordringar,").append(report.receivablesOverdueOutstanding()).append("\n");
-    csv.append("Kundfordringar som forfaller snart,").append(report.receivablesDueSoonOutstanding()).append("\n");
+    csv.append("Kundfordringar totalt,").append(se.cloudshop.money.ReportMoney.text(report.receivablesTotalOutstanding())).append("\n");
+    csv.append("Forfallna kundfordringar,").append(se.cloudshop.money.ReportMoney.text(report.receivablesOverdueOutstanding())).append("\n");
+    csv.append("Kundfordringar som forfaller snart,").append(se.cloudshop.money.ReportMoney.text(report.receivablesDueSoonOutstanding())).append("\n");
     csv.append("Oppna leverantorsfakturor,").append(report.payablesInvoiceCount()).append("\n");
-    csv.append("Leverantorsskulder totalt,").append(report.payablesTotalOutstanding()).append("\n");
-    csv.append("Forfallna leverantorsskulder,").append(report.payablesOverdueOutstanding()).append("\n");
-    csv.append("Leverantorsskulder som forfaller snart,").append(report.payablesDueSoonOutstanding()).append("\n");
+    csv.append("Leverantorsskulder totalt,").append(se.cloudshop.money.ReportMoney.text(report.payablesTotalOutstanding())).append("\n");
+    csv.append("Forfallna leverantorsskulder,").append(se.cloudshop.money.ReportMoney.text(report.payablesOverdueOutstanding())).append("\n");
+    csv.append("Leverantorsskulder som forfaller snart,").append(se.cloudshop.money.ReportMoney.text(report.payablesDueSoonOutstanding())).append("\n");
     csv.append("Bokforingskedja differens,").append(report.journalIntegrityDifference()).append("\n");
     csv.append("Bokforingsrader utan tydlig kallkoppling,").append(report.journalIntegrityMissingEvidenceCount()).append("\n");
     csv.append("Bokforingskedja periodstampel,").append(escape(report.journalIntegrityPeriodFingerprint())).append("\n");
@@ -790,16 +790,4 @@ public class AccountingExportController {
     return CsvEscaper.escape(value);
   }
 
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Journal export contains ore in " + field + ". Reconcile the voucher before exporting.");
-    }
-    try {
-      return Math.toIntExact(amountMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Journal export amount is outside the supported whole-krona range.", exception);
-    }
-  }
 }

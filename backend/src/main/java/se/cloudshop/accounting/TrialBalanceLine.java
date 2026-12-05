@@ -1,13 +1,14 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 public record TrialBalanceLine(
     String accountNumber,
     String accountName,
-    int openingDebit,
-    int openingCredit,
-    int periodDebit,
-    int periodCredit,
-    int closingDebit,
-    int closingCredit
+    BigDecimal openingDebit,
+    BigDecimal openingCredit,
+    BigDecimal periodDebit,
+    BigDecimal periodCredit,
+    BigDecimal closingDebit,
+    BigDecimal closingCredit
 ) {
 }

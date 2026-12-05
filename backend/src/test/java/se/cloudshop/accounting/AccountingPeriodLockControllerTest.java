@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -69,10 +70,12 @@ class AccountingPeriodLockControllerTest {
             LocalDate.of(2026, 6, 1),
             LocalDate.of(2026, 7, 13),
             42,
-            500,
-            500,
+            BigDecimal.valueOf(500),
+            BigDecimal.valueOf(500),
             "Late bookkeeping example"
         )),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
         0,
         0,
         0,
@@ -80,21 +83,19 @@ class AccountingPeriodLockControllerTest {
         0,
         0,
         0,
+        BigDecimal.valueOf(0),
+        0,
+        BigDecimal.ZERO,
         0,
         0,
         0,
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        BigDecimal.ZERO,
+        BigDecimal.ZERO,
+        BigDecimal.ZERO,
         2,
         1,
         0,

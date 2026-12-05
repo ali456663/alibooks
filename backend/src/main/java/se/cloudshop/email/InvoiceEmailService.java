@@ -171,7 +171,7 @@ public class InvoiceEmailService {
         .replace("{kundnamn}", safe(invoice.getCustomerName()))
         .replace("{fakturanummer}", safe(invoice.getInvoiceNumber()))
         .replace("{forfallodatum}", safe(String.valueOf(invoice.getDueDate())))
-        .replace("{belopp}", String.valueOf(invoice.getRemainingAmount()))
+        .replace("{belopp}", se.cloudshop.money.ReportMoney.text(invoice.getOpenAmountMinor()).replace('.', ','))
         .replace("{plusgiro}", safe(invoice.getPlusGiro()))
         .replace("{ocr}", safe(invoice.getOcrNumber()))
         .replace("{betalningsmottagare}", safe(invoice.getPaymentRecipient()))

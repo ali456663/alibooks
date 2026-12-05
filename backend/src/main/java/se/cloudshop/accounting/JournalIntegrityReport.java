@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -10,9 +11,9 @@ public record JournalIntegrityReport(
     Instant generatedAt,
     int entryCount,
     int voucherCount,
-    int totalDebit,
-    int totalCredit,
-    int difference,
+    BigDecimal totalDebit,
+    BigDecimal totalCredit,
+    BigDecimal difference,
     int missingEvidenceCount,
     String firstChainHash,
     String finalChainHash,

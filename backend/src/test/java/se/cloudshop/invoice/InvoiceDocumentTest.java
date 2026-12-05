@@ -80,17 +80,15 @@ class InvoiceDocumentTest {
   void paymentStatusDoesNotAskForTheOriginalTotalAgain(int paid) throws Exception {
     Order invoice = invoice(true);
     invoice.setStatus("SENT");
-    if (paid > 0) invoice.registerPayment(LocalDate.now(), paid, "test");
+    if (paid > 0) invoice.registerPaymentMinor(LocalDate.now(), 100L * paid, "test");
     String content = text(pdf.createInvoicePdf(invoice));
     assertThat(content).contains("Paid: " + paid + " SEK", "Remaining: " + (125 - paid) + " SEK");
   }
 
   @Test
-  void pdfUsesMinorUnitShadowsWhenTheyContainOre() throws Exception {
+  void pdfShowsOreAmountsExactly() throws Exception {
     Order invoice = invoice(true);
-    org.springframework.test.util.ReflectionTestUtils.setField(invoice, "netAmountMinor", 10050L);
-    org.springframework.test.util.ReflectionTestUtils.setField(invoice, "vatAmountMinor", 2512L);
-    org.springframework.test.util.ReflectionTestUtils.setField(invoice, "totalAmountMinor", 12562L);
+    invoice.setAmountsMinor(10050L, 2512L, 12562L);
 
     assertThat(text(pdf.createInvoicePdf(invoice))).contains("100,50 SEK", "25,12 SEK", "125,62 SEK");
   }
@@ -165,7 +163,7 @@ class InvoiceDocumentTest {
   void writesSyntheticPdfProofs() throws Exception {
     Order invoice = invoice(true);
     invoice.setStatus("SENT");
-    invoice.registerPayment(LocalDate.now(), 50, "test");
+    invoice.registerPaymentMinor(LocalDate.now(), 5000L, "test");
     Path directory = Path.of("target/pdf-proof");
     Files.createDirectories(directory);
     Files.write(directory.resolve("partial-payment.pdf"), pdf.createInvoicePdf(invoice));

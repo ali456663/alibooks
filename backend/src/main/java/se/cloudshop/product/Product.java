@@ -9,6 +9,7 @@ import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 
 @Entity
 @Table(name = "products")
@@ -20,8 +21,10 @@ public class Product {
 
   private String name;
   private String description;
-  private int price;
-  private int discountPrice;
+  @Column(name = "price", precision = 19, scale = 2)
+  private BigDecimal price;
+  @Column(name = "discount_price", precision = 19, scale = 2)
+  private BigDecimal discountPrice = BigDecimal.ZERO.setScale(2);
   @Column(name = "price_minor")
   private Long priceMinor;
   @Column(name = "discount_price_minor")
@@ -63,22 +66,58 @@ public class Product {
     this.description = description;
   }
 
-  public int getPrice() {
+  public BigDecimal getPrice() {
     return price;
   }
 
   public void setPrice(int price) {
-    this.price = price;
-    this.priceMinor = toMinorUnits(price, "price");
+    setPriceMinor(toMinorUnits(price, "price"));
   }
 
-  public int getDiscountPrice() {
+  /** Kronor with at most two decimals; more decimals are refused, never rounded. */
+  @com.fasterxml.jackson.annotation.JsonSetter("price")
+  public void setPrice(BigDecimal price) {
+    setPriceMinor(price == null ? 0L : toMinorUnits(price, "price"));
+  }
+
+  private void setPriceMinor(long minor) {
+    this.priceMinor = minor;
+    this.price = BigDecimal.valueOf(minor, 2);
+  }
+
+  public BigDecimal getDiscountPrice() {
     return discountPrice;
   }
 
   public void setDiscountPrice(int discountPrice) {
-    this.discountPrice = discountPrice;
-    this.discountPriceMinor = toMinorUnits(discountPrice, "discountPrice");
+    setDiscountPriceMinor(toMinorUnits(discountPrice, "discountPrice"));
+  }
+
+  @com.fasterxml.jackson.annotation.JsonSetter("discountPrice")
+  public void setDiscountPrice(BigDecimal discountPrice) {
+    setDiscountPriceMinor(discountPrice == null ? 0L : toMinorUnits(discountPrice, "discountPrice"));
+  }
+
+  private void setDiscountPriceMinor(long minor) {
+    this.discountPriceMinor = minor;
+    this.discountPrice = BigDecimal.valueOf(minor, 2);
+  }
+
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  public long getPriceMinorValue() {
+    return priceMinor == null ? (price == null ? 0L : toMinorUnits(price, "price")) : priceMinor;
+  }
+
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  public long getDiscountPriceMinorValue() {
+    return discountPriceMinor == null ? (discountPrice == null ? 0L : toMinorUnits(discountPrice, "discountPrice"))
+        : discountPriceMinor;
+  }
+
+  /** The price an invoice uses, in ore: the discount price when one is set. */
+  @com.fasterxml.jackson.annotation.JsonIgnore
+  public long getEffectivePriceMinor() {
+    return getDiscountPriceMinorValue() > 0 ? getDiscountPriceMinorValue() : getPriceMinorValue();
   }
 
   public Long getPriceMinor() {
@@ -109,8 +148,8 @@ public class Product {
     this.discountLabel = discountLabel;
   }
 
-  public int getEffectivePrice() {
-    return discountPrice > 0 ? discountPrice : price;
+  public BigDecimal getEffectivePrice() {
+    return BigDecimal.valueOf(getEffectivePriceMinor(), 2);
   }
 
   public boolean isActive() {
@@ -126,9 +165,18 @@ public class Product {
   @PreUpdate
   void validateMoneyShadow() {
     if (!"SEK".equals(currencyCode)
+        || price == null || discountPrice == null
         || priceMinor == null || priceMinor != toMinorUnits(price, "price")
         || discountPriceMinor == null || discountPriceMinor != toMinorUnits(discountPrice, "discountPrice")) {
       throw new ProductMoneyIntegrityException();
+    }
+  }
+
+  private static long toMinorUnits(BigDecimal amount, String field) {
+    try {
+      return amount.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      throw new IllegalArgumentException("Product " + field + " must have at most two decimals.", exception);
     }
   }
 

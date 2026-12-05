@@ -53,16 +53,23 @@ class OrderTest {
   @Test
   void largePriceVatDoesNotLoseAWholeKronaToFloatPrecision() {
     Order order = new Order("Test", new Product("Test", "Test", 100_000_004), Instant.now());
-    assertThat(order.getVatAmount()).isEqualTo(25_000_001);
-    assertThat(order.getTotalAmount()).isEqualTo(125_000_005);
+    assertThat(order.getVatAmount()).isEqualByComparingTo("25000001");
+    assertThat(order.getTotalAmount()).isEqualByComparingTo("125000005");
   }
 
   @Test
-  void refusesInvoiceWhenVatContainsOreUntilMinorUnitMigrationIsComplete() {
-    assertThatThrownBy(() -> new Order("Test", new Product("Test", "Test", 1), Instant.now()))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("VAT contains ore")
-        .hasMessageContaining("minor-unit migration");
+  void invoiceVatWithOreIsRoundedOnceToWholeOreHalfUp() {
+    Order order = new Order("Test", new Product("Test", "Test", 1), Instant.now());
+    assertThat(order.vatAmountMinorValue()).isEqualTo(25L);
+    assertThat(order.getTotalAmount()).isEqualByComparingTo("1.25");
+
+    Product oreProduct = new Product("Test", "Test", 1);
+    oreProduct.setPrice(new java.math.BigDecimal("49.30"));
+    Order rounded = new Order("Test", oreProduct, Instant.now(), 3);
+    // 3 x 49.30 = 147.90 net; 25 % = 36.975 -> 36.98 (half up, once per invoice).
+    assertThat(rounded.netAmountMinorValue()).isEqualTo(14_790L);
+    assertThat(rounded.vatAmountMinorValue()).isEqualTo(3_698L);
+    assertThat(rounded.totalAmountMinorValue()).isEqualTo(18_488L);
   }
 
   @Test
@@ -77,9 +84,9 @@ class OrderTest {
   void calculatesInvoiceAmountsFromProductPriceAndQuantity() {
     Order order = new Order("Ali Wafa", new Product("PT", "Training", 1000), Instant.now(), 2);
 
-    assertThat(order.getNetAmount()).isEqualTo(2000);
-    assertThat(order.getVatAmount()).isEqualTo(500);
-    assertThat(order.getTotalAmount()).isEqualTo(2500);
+    assertThat(order.getNetAmount()).isEqualByComparingTo("2000");
+    assertThat(order.getVatAmount()).isEqualByComparingTo("500");
+    assertThat(order.getTotalAmount()).isEqualByComparingTo("2500");
     assertThat(order.getOrdinaryPriceMinor()).isEqualTo(200_000L);
     assertThat(order.getNetAmountMinor()).isEqualTo(200_000L);
     assertThat(order.getVatAmountMinor()).isEqualTo(50_000L);
@@ -102,8 +109,8 @@ class OrderTest {
   void keepsPaymentAndRefundShadowAmountsInMinorUnits() {
     Order order = new Order("Ali Wafa", new Product("PT", "Training", 1000), Instant.now());
 
-    order.registerPayment(java.time.LocalDate.of(2026, 9, 20), 500, "bank-1");
-    order.registerRefund(java.time.LocalDate.of(2026, 9, 21), 100, "refund-1");
+    order.registerPaymentMinor(java.time.LocalDate.of(2026, 9, 20), 50000L, "bank-1");
+    order.registerRefundMinor(java.time.LocalDate.of(2026, 9, 21), 10000L, "refund-1");
 
     assertThat(order.getPaidAmountMinor()).isEqualTo(50_000L);
     assertThat(order.getRefundedAmountMinor()).isEqualTo(10_000L);
@@ -115,25 +122,25 @@ class OrderTest {
   void usesMinorUnitsForRemainingAndRefundableAmounts() {
     Order order = new Order("Ali Wafa", new Product("PT", "Training", 1000), Instant.now());
 
-    order.registerPayment(java.time.LocalDate.of(2026, 9, 20), 500, "bank-1");
+    order.registerPaymentMinor(java.time.LocalDate.of(2026, 9, 20), 50000L, "bank-1");
     assertThat(order.getRemainingAmountMinor()).isEqualTo(75_000L);
-    assertThat(order.getRemainingAmount()).isEqualTo(750);
+    assertThat(order.getRemainingAmount()).isEqualByComparingTo("750");
 
     order.setStatus("CREDITED");
-    order.registerRefund(java.time.LocalDate.of(2026, 9, 21), 100, "refund-1");
-    assertThat(order.getRefundableAmount()).isEqualTo(400);
+    order.registerRefundMinor(java.time.LocalDate.of(2026, 9, 21), 10000L, "refund-1");
+    assertThat(order.getRefundableAmount()).isEqualByComparingTo("400");
   }
 
   @Test
   void rejectsPaymentAndRefundBeyondTheInvoice() {
     Order order = new Order("Ali Wafa", new Product("PT", "Training", 1000), Instant.now());
 
-    assertThatThrownBy(() -> order.registerPayment(java.time.LocalDate.of(2026, 9, 20), 1251, "bank-1"))
+    assertThatThrownBy(() -> order.registerPaymentMinor(java.time.LocalDate.of(2026, 9, 20), 125100L, "bank-1"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("greater than the remaining");
-    order.registerPayment(java.time.LocalDate.of(2026, 9, 20), 1250, "bank-1");
+    order.registerPaymentMinor(java.time.LocalDate.of(2026, 9, 20), 125000L, "bank-1");
     order.setStatus("CREDITED");
-    assertThatThrownBy(() -> order.registerRefund(java.time.LocalDate.of(2026, 9, 21), 1251, "refund-1"))
+    assertThatThrownBy(() -> order.registerRefundMinor(java.time.LocalDate.of(2026, 9, 21), 125100L, "refund-1"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("greater than the refundable");
   }
@@ -144,9 +151,9 @@ class OrderTest {
 
     order.setAmounts(-1000, -250, -1250);
 
-    assertThat(order.getNetAmount()).isEqualTo(-1000);
-    assertThat(order.getVatAmount()).isEqualTo(-250);
-    assertThat(order.getTotalAmount()).isEqualTo(-1250);
+    assertThat(order.getNetAmount()).isEqualByComparingTo("-1000");
+    assertThat(order.getVatAmount()).isEqualByComparingTo("-250");
+    assertThat(order.getTotalAmount()).isEqualByComparingTo("-1250");
   }
 
   @Test

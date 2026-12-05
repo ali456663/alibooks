@@ -171,3 +171,101 @@ for (const kind of ["profit", "balance", "vat", "trial", "trialMinor"]) {
 test("rejects unreadable JSON", async () => {
   await assert.rejects(readReportResponse({ ok: false, json: async () => { throw new SyntaxError("Invalid JSON"); } }, "profit", fallback));
 });
+
+function minorProfit() {
+  return {
+    periodFrom: "2026-01-01", periodTo: "2026-12-31", currencyCode: "SEK", minorUnitExponent: 2,
+    revenue: [{ accountNumber: "3041", accountName: "Sales", amountMinor: 125050 }],
+    expenses: [{ accountNumber: "5420", accountName: "Cost", amountMinor: 30001 }],
+    totalRevenueMinor: 125050, totalExpensesMinor: 30001, resultMinor: 95049
+  };
+}
+
+function minorBalance() {
+  return {
+    asOfDate: "2026-12-31", currencyCode: "SEK", minorUnitExponent: 2,
+    assets: [{ accountNumber: "1930", accountName: "Bank", amountMinor: 95049 }],
+    liabilitiesAndEquity: [
+      { accountNumber: "2010", accountName: "Prior years", amountMinor: 50 },
+      { accountNumber: "2019", accountName: "Year result", amountMinor: 94999 }
+    ],
+    totalAssetsMinor: 95049, totalLiabilitiesAndEquityMinor: 95049, differenceMinor: 0
+  };
+}
+
+test("minor profit keeps exact ore and adds kronor fields for older views", async () => {
+  const report = await readReportResponse(reply(minorProfit()), "profitMinor", fallback);
+  assert.equal(report.resultMinor, 95049);
+  assert.equal(report.result, 950.49);
+  assert.equal(report.totalExpenses, 300.01);
+  assert.equal(report.revenue[0].amountMinor, 125050);
+  assert.equal(report.revenue[0].amount, 1250.5);
+  assert.equal(formatMinorAmount(report.resultMinor, "sv").replace(/\s/g, " "), "950,49 SEK");
+});
+
+test("minor balance keeps exact ore and adds kronor fields for older views", async () => {
+  const report = await readReportResponse(reply(minorBalance()), "balanceMinor", fallback);
+  assert.equal(report.differenceMinor, 0);
+  assert.equal(report.difference, 0);
+  assert.equal(report.totalAssets, 950.49);
+  assert.equal(report.liabilitiesAndEquity[0].amount, 0.5);
+});
+
+const profitCorruptions = [
+  r => { r.currencyCode = "EUR"; },
+  r => { r.minorUnitExponent = 0; },
+  r => { r.revenue[0].amountMinor = 1250.5; },
+  r => { r.revenue[0].amountMinor = "125050"; },
+  r => { r.totalRevenueMinor++; },
+  r => { r.totalExpensesMinor++; },
+  r => { r.resultMinor++; },
+  r => { delete r.resultMinor; }
+];
+profitCorruptions.forEach((corrupt, index) => test(`minor profit rejects contradictory payload ${index}`, async () => {
+  const report = minorProfit();
+  corrupt(report);
+  await assert.rejects(readReportResponse(reply(report), "profitMinor", fallback), { message: fallback });
+}));
+
+const balanceCorruptions = [
+  r => { r.currencyCode = "EUR"; },
+  r => { r.assets[0].amountMinor = 950.49; },
+  r => { r.totalAssetsMinor++; },
+  r => { r.totalLiabilitiesAndEquityMinor++; },
+  r => { r.differenceMinor = 1; },
+  r => { r.liabilitiesAndEquity = "none"; }
+];
+balanceCorruptions.forEach((corrupt, index) => test(`minor balance rejects contradictory payload ${index}`, async () => {
+  const report = minorBalance();
+  corrupt(report);
+  await assert.rejects(readReportResponse(reply(report), "balanceMinor", fallback), { message: fallback });
+}));
+
+function minorVat() {
+  return {
+    periodFrom: "2026-01-01", periodTo: "2026-03-31", currencyCode: "SEK", minorUnitExponent: 2,
+    salesBase25Minor: 100_050, outputVat25Minor: 25_013, salesBase12Minor: 10_000, outputVat12Minor: 1_200,
+    salesBase6Minor: 0, outputVat6Minor: 0, outputVatMinor: 26_213, inputVatMinor: 5_001,
+    vatToPayMinor: 21_212, settled: false
+  };
+}
+
+test("minor VAT keeps exact ore and adds kronor fields", async () => {
+  const report = await readReportResponse(reply(minorVat()), "vatMinor", fallback);
+  assert.equal(report.vatToPayMinor, 21_212);
+  assert.equal(report.vatToPay, 212.12);
+  assert.equal(report.outputVat25, 250.13);
+  assert.equal(formatMinorAmount(report.inputVatMinor, "sv").replace(/\s/g, " "), "50,01 SEK");
+});
+
+for (const [name, change] of [
+  ["output total", { outputVatMinor: 26_214 }],
+  ["payable", { vatToPayMinor: 21_213 }],
+  ["currency", { currencyCode: "EUR" }],
+  ["settled flag", { settled: "no" }],
+  ["fractional ore", { inputVatMinor: 5_001.5 }]
+]) {
+  test(`minor VAT rejects inconsistent ${name}`, async () => {
+    await assert.rejects(readReportResponse(reply({ ...minorVat(), ...change }), "vatMinor", fallback), { message: fallback });
+  });
+}

@@ -41,12 +41,13 @@ class ExpenseControllerTest {
   private final ExpenseRepository expenseRepository = mock(ExpenseRepository.class);
   private final AccountingService accountingService = mock(AccountingService.class);
   private final AuditService auditService = mock(AuditService.class);
+  private final se.cloudshop.bank.BankImportBookingService bankImport = mock(se.cloudshop.bank.BankImportBookingService.class);
   private final ExpenseController expenseController = new ExpenseController(
       authHeader,
       expenseRepository,
       accountingService,
       auditService,
-      mock(se.cloudshop.bank.BankImportBookingService.class)
+      bankImport
   );
 
   @Test
@@ -59,6 +60,57 @@ class ExpenseControllerTest {
     assertThat(expense.getNetAmountMinorValue()).isEqualTo(100000L);
     assertThat(expense.getVatAmountMinorValue()).isEqualTo(25000L);
     assertThat(expense.getTotalAmountMinorValue()).isEqualTo(125000L);
+  }
+
+  @Test
+  void expenseWithOreIsStoredAndAuditedExactly() {
+    when(expenseRepository.save(any(Expense.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+    Expense expense = expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+        LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.72"), new java.math.BigDecimal("24.68"),
+        "5420", "1930", null));
+
+    assertThat(expense.getNetAmount()).isEqualByComparingTo("98.72");
+    assertThat(expense.getVatAmount()).isEqualByComparingTo("24.68");
+    assertThat(expense.getTotalAmount()).isEqualByComparingTo("123.40");
+    assertThat(expense.getNetAmountMinor()).isEqualTo(9872L);
+    assertThat(expense.getVatAmountMinor()).isEqualTo(2468L);
+    assertThat(expense.getTotalAmountMinor()).isEqualTo(12340L);
+    verify(accountingService).createExpenseEntries(expense);
+    // The audit column holds whole kronor; the exact total is in the message.
+    verify(auditService).record(eq("expense"), eq("expense"), any(), eq("created"), eq("Kaffe"),
+        eq("Expense created and booked (exact total 123.40 SEK)"), eq(123), any());
+  }
+
+  @Test
+  void expenseWithMoreThanTwoDecimalsIsRefused() {
+    assertThatThrownBy(() -> expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+        LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.725"), java.math.BigDecimal.ZERO,
+        "5420", "1930", null)))
+        .isInstanceOf(ResponseStatusException.class)
+        .hasMessageContaining("Net amount must have at most two decimals");
+    verify(expenseRepository, never()).save(any(Expense.class));
+  }
+
+  @Test
+  void expenseWithOreReservesTheExactOreBankRowAmount() {
+    when(expenseRepository.save(any(Expense.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    se.cloudshop.bank.BankImportRow row = new se.cloudshop.bank.BankImportRow(
+        "row-1", LocalDate.of(2026, 7, 1), "Kaffe", "ref", new java.math.BigDecimal("-123.40"));
+    expenseController.createExpense("Bearer " + authHeaderToken(), new CreateExpenseRequest(
+        LocalDate.of(2026, 7, 1), "Kaffe", new java.math.BigDecimal("98.72"), new java.math.BigDecimal("24.68"),
+        "5420", "1930", row));
+    verify(bankImport).reserve(row, LocalDate.of(2026, 7, 1), -12340L);
+  }
+
+  @Test
+  void expenseEntityRejectsSubOreAmountsInsteadOfRounding() {
+    Expense expense = Expense.ofMinor(LocalDate.of(2026, 7, 1), "Kaffe", 9872, 2468, "5420", "1930");
+    assertThat(expense.getTotalAmountMinorValue()).isEqualTo(12340L);
+    org.springframework.test.util.ReflectionTestUtils.setField(expense, "netAmount", new java.math.BigDecimal("98.725"));
+    assertThatThrownBy(expense::synchronizeMinorUnits)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("whole number of ore");
   }
 
   @Test

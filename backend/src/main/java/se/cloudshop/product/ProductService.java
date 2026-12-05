@@ -3,11 +3,14 @@ package se.cloudshop.product;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.http.HttpStatus;
+import se.cloudshop.money.RequestMoney;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class ProductService {
+
+  private static final long MAX_PRICE_MINOR = Integer.MAX_VALUE * 100L;
 
   private final ProductRepository productRepository;
 
@@ -51,15 +54,21 @@ public class ProductService {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Service name must contain at least 2 characters.");
     }
 
-    if (request.getPrice() <= 0) {
+    long priceMinor = RequestMoney.minor(request.getPrice(), "Price");
+    long discountMinor = request.getDiscountPrice() == null ? 0L : RequestMoney.minor(request.getDiscountPrice(), "Discount price");
+    if (priceMinor <= 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Price must be greater than 0.");
     }
 
-    if (request.getDiscountPrice() < 0) {
+    if (priceMinor > MAX_PRICE_MINOR) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Price is above the supported limit.");
+    }
+
+    if (discountMinor < 0) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Discount price cannot be negative.");
     }
 
-    if (request.getDiscountPrice() > 0 && request.getDiscountPrice() >= request.getPrice()) {
+    if (discountMinor > 0 && discountMinor >= priceMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Discount price must be lower than ordinary price.");
     }
 
@@ -69,8 +78,8 @@ public class ProductService {
 
     product.setName(name);
     product.setDescription(cleanOptionalText(request.getDescription()));
-    product.setPrice(request.getPrice());
-    product.setDiscountPrice(request.getDiscountPrice());
+    product.setPrice(java.math.BigDecimal.valueOf(priceMinor, 2));
+    product.setDiscountPrice(java.math.BigDecimal.valueOf(discountMinor, 2));
     product.setVatPercent(request.getVatPercent());
     product.setDiscountLabel(cleanOptionalText(request.getDiscountLabel()));
     product.setActive(request.isActive());

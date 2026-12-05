@@ -1,5 +1,8 @@
 package se.cloudshop.supplier;
 
+import se.cloudshop.money.OreMath;
+import se.cloudshop.money.RequestMoney;
+
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
@@ -113,8 +116,14 @@ public class SupplierController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Description is required.");
     }
 
-    if (request.totalAmount() <= 0 || request.vatAmount() < 0 || request.vatAmount() > request.totalAmount()) {
+    long totalMinor = RequestMoney.minor(request.totalAmount(), "Total amount");
+    long vatMinor = RequestMoney.minor(request.vatAmount(), "VAT amount");
+    if (totalMinor <= 0 || vatMinor < 0 || vatMinor > totalMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Check total amount and VAT.");
+    }
+    // Same ceiling as before (Integer.MAX_VALUE kronor), now counted in ore.
+    if (totalMinor > Integer.MAX_VALUE * 100L) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supplier invoice total exceeds the supported limit.");
     }
 
     if (request.invoiceDate() == null) {
@@ -152,8 +161,8 @@ public class SupplierController {
         dueDate,
         request.description().trim(),
         reference,
-        request.totalAmount(),
-        request.vatAmount(),
+        totalMinor,
+        vatMinor,
         request.category() == null || request.category().isBlank() ? "5420" : request.category(),
         selfBilling,
         buyerName,
@@ -162,8 +171,9 @@ public class SupplierController {
     ));
 
     accountingService.createSupplierInvoiceEntries(invoice);
-    auditService.record("supplier_invoice", "supplier_invoice", invoice.getId(), "created", invoice.getReference(), selfBilling ? "Self-billing supplier invoice created" : "Supplier invoice created",
-        accountingWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "leverantörsfakturans totalbelopp"), authorizationHeader);
+    auditService.record("supplier_invoice", "supplier_invoice", invoice.getId(), "created", invoice.getReference(), (selfBilling ? "Self-billing supplier invoice created" : "Supplier invoice created")
+            + RequestMoney.exactNote(invoice.getTotalAmountMinorValue()),
+        RequestMoney.auditKronor(invoice.getTotalAmountMinorValue()), authorizationHeader);
     return invoice;
   }
 
@@ -200,19 +210,21 @@ public class SupplierController {
       // booked on the payment date. A closed invoice period must not prevent
       // a valid payment in a later open period.
       accountingService.requireUnlockedAccountingDate(paymentDate);
-      int paidAmount = request.paidAmount() == null ? invoice.getRemainingAmount() : request.paidAmount();
-      if (paidAmount <= 0) {
+      long paidMinor = request.paidAmount() == null
+          ? invoice.getRemainingAmountMinor()
+          : RequestMoney.minor(request.paidAmount(), "Paid amount");
+      if (paidMinor <= 0) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount must be greater than zero.");
       }
-      if (paidAmount > invoice.getRemainingAmount()) {
+      if (paidMinor > invoice.getRemainingAmountMinor()) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount cannot be greater than remaining amount.");
       }
-      if (invoice.hasPayment(paymentDate, paidAmount, paymentReference)) {
+      if (invoice.hasPaymentMinor(paymentDate, paidMinor, paymentReference)) {
         throw new ResponseStatusException(HttpStatus.CONFLICT, "This supplier payment is already registered on the invoice.");
       }
       accountingService.createSupplierInvoiceEntries(invoice);
-      accountingService.createSupplierInvoicePaymentEntries(invoice, paymentDate, paidAmount, paymentReference);
-      invoice.registerPayment(paymentDate, paidAmount, paymentReference);
+      accountingService.createSupplierInvoicePaymentEntriesMinor(invoice, paymentDate, paidMinor, paymentReference);
+      invoice.registerPaymentMinor(paymentDate, paidMinor, paymentReference);
     } else {
       // Non-payment status changes affect the invoice lifecycle on its invoice date.
       accountingService.requireUnlockedAccountingDate(invoice.getInvoiceDate());
@@ -230,8 +242,8 @@ public class SupplierController {
       throw new ResponseStatusException(HttpStatus.CONFLICT,
           "This supplier payment is already registered on the invoice.", exception);
     }
-    auditService.record("supplier_invoice", "supplier_invoice", savedInvoice.getId(), "status_updated", status, "Supplier invoice status updated",
-        accountingWholeKrona(savedInvoice.getTotalAmountMinor(), savedInvoice.getTotalAmount(), "leverantörsfakturans totalbelopp"), authorizationHeader);
+    auditService.record("supplier_invoice", "supplier_invoice", savedInvoice.getId(), "status_updated", status, "Supplier invoice status updated" + RequestMoney.exactNote(savedInvoice.getTotalAmountMinorValue()),
+        RequestMoney.auditKronor(savedInvoice.getTotalAmountMinorValue()), authorizationHeader);
     return savedInvoice;
   }
 
@@ -242,14 +254,14 @@ public class SupplierController {
     if ("cancelled".equals(invoice.getStatus())) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Cancelled supplier invoices cannot be reactivated or paid.");
     }
-    if ("booked".equals(nextStatus) && accountingWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "leverantörsfakturans betalda belopp") > 0) {
+    if ("booked".equals(nextStatus) && invoice.getPaidAmountMinorValue() > 0) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Supplier invoice has payments. Keep its payment status.");
     }
     if ("paid".equals(nextStatus) || "booked".equals(nextStatus)) {
       return;
     }
 
-    boolean hasPayments = accountingWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "leverantörsfakturans betalda belopp") > 0
+    boolean hasPayments = invoice.getPaidAmountMinorValue() > 0
         || "paid".equals(invoice.getStatus()) || "partial".equals(invoice.getStatus());
     if (hasPayments) {
       throw new ResponseStatusException(
@@ -283,7 +295,7 @@ public class SupplierController {
       return invoice;
     }
 
-    if (accountingWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "leverantörsfakturans betalda belopp") > 0
+    if (invoice.getPaidAmountMinorValue() > 0
         || "paid".equals(invoice.getStatus()) || "partial".equals(invoice.getStatus())) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Paid supplier invoices cannot be cancelled without a payment correction.");
     }
@@ -305,8 +317,9 @@ public class SupplierController {
     String correctionVoucherNumber = correctionEntries.isEmpty() ? "" : correctionEntries.get(0).getVoucherNumber();
     invoice.markCancelled(cancellationDate, correctionVoucherNumber);
     SupplierInvoice savedInvoice = supplierInvoiceRepository.save(invoice);
-    auditService.record("supplier_invoice", "supplier_invoice", savedInvoice.getId(), "cancelled", correctionVoucherNumber, "Supplier invoice cancelled with correction voucher",
-        accountingWholeKrona(savedInvoice.getTotalAmountMinor(), savedInvoice.getTotalAmount(), "leverantörsfakturans totalbelopp"), authorizationHeader);
+    auditService.record("supplier_invoice", "supplier_invoice", savedInvoice.getId(), "cancelled", correctionVoucherNumber, "Supplier invoice cancelled with correction voucher"
+            + RequestMoney.exactNote(savedInvoice.getTotalAmountMinorValue()),
+        RequestMoney.auditKronor(savedInvoice.getTotalAmountMinorValue()), authorizationHeader);
     return savedInvoice;
   }
 
@@ -333,20 +346,22 @@ public class SupplierController {
         cell(invoice.getReference()),
         cell(invoice.getDescription()),
         cell(invoice.getCategory()),
-        cell(accountingWholeKrona(invoice.getNetAmountMinor(), invoice.getNetAmount(), "leverantörsfakturans nettobelopp")),
-        cell(accountingWholeKrona(invoice.getVatAmountMinor(), invoice.getVatAmount(), "leverantörsfakturans momsbelopp")),
-        cell(accountingWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "leverantörsfakturans totalbelopp")),
-        cell(accountingWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "leverantörsfakturans betalda belopp")),
-        cell(invoice.getRemainingAmount()),
+        cell(RequestMoney.csv(invoice.getNetAmountMinorValue())),
+        cell(RequestMoney.csv(invoice.getVatAmountMinorValue())),
+        cell(RequestMoney.csv(invoice.getTotalAmountMinorValue())),
+        cell(RequestMoney.csv(invoice.getPaidAmountMinorValue())),
+        cell(RequestMoney.csv(invoice.getRemainingAmountMinor())),
         cell(invoice.getPaidAt()),
         cell(invoice.getPaymentReference()),
         cell(invoice.getPaymentHistory()),
         cell(invoice.getCancelledAt()),
         cell(invoice.getCancellationVoucherNumber())
     )).append("\r\n"));
-    int totalAmount = se.cloudshop.accounting.ReportAmounts.reportAmount(invoices.stream()
-        .mapToLong(invoice -> accountingWholeKrona(invoice.getTotalAmountMinor(), invoice.getTotalAmount(), "leverantörsfakturans totalbelopp"))
-        .sum());
+    long totalMinor = 0;
+    for (SupplierInvoice invoice : invoices) {
+      totalMinor = Math.addExact(totalMinor, invoice.getTotalAmountMinorValue());
+    }
+    int totalAmount = se.cloudshop.accounting.ReportAmounts.reportAmount(OreMath.declaredKronor(totalMinor));
 
     auditService.record(
         "export",
@@ -377,7 +392,7 @@ public class SupplierController {
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Supplier invoice not found."));
 
     if (accountingService.hasSupplierInvoiceEntries(invoice)
-        || accountingWholeKrona(invoice.getPaidAmountMinor(), invoice.getPaidAmount(), "leverantörsfakturans betalda belopp") > 0
+        || invoice.getPaidAmountMinorValue() > 0
         || "paid".equals(invoice.getStatus()) || "partial".equals(invoice.getStatus())) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Supplier invoice has bookkeeping or payments. Create a correction or cancellation instead of deleting it.");
     }
@@ -403,23 +418,4 @@ public class SupplierController {
     return CsvEscaper.escape(String.valueOf(value == null ? "" : value));
   }
 
-  private int accountingWholeKrona(Long amountMinor, int legacyAmount, String field) {
-    long valueMinor;
-    try {
-      valueMinor = amountMinor == null ? Math.multiplyExact((long) legacyAmount, 100L) : amountMinor;
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bokföringsspåret innehåller ett belopp utanför stödd gräns i " + field + ". Åtgärden har stoppats.", exception);
-    }
-    if (valueMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bokföringsspåret innehåller ören i " + field + " som den nuvarande kronrepresentationen inte kan representera. Åtgärden har stoppats.");
-    }
-    try {
-      return Math.toIntExact(valueMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bokföringsspåret innehåller ett belopp utanför stödd gräns i " + field + ". Åtgärden har stoppats.", exception);
-    }
-  }
 }

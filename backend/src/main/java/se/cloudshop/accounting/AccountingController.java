@@ -1,5 +1,9 @@
 package se.cloudshop.accounting;
 
+import se.cloudshop.money.OreMath;
+
+import se.cloudshop.money.RequestMoney;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.time.LocalDate;
@@ -104,7 +108,7 @@ public class AccountingController {
   ) {
     authHeader.requireValidToken(authorizationHeader);
     List<JournalEntry> entries = accountingService.createStripeWebsiteSaleEntry(request);
-    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "website_sale_booked", request.reference(), "Stripe website sale booked", request.totalAmount(), authorizationHeader);
+    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "website_sale_booked", request.reference(), "Stripe website sale booked" + RequestMoney.exactNote(RequestMoney.minor(request.totalAmount(), "Stripe amount")), RequestMoney.auditKronor(RequestMoney.minor(request.totalAmount(), "Stripe amount")), authorizationHeader);
     return entries;
   }
 
@@ -116,7 +120,7 @@ public class AccountingController {
   ) {
     authHeader.requireValidToken(authorizationHeader);
     List<JournalEntry> entries = accountingService.createStripePayoutEntry(request);
-    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "payout_booked", request.reference(), "Stripe payout booked", request.grossAmount(), authorizationHeader);
+    auditService.record("stripe", "journal_entry", entries.isEmpty() ? null : entries.get(0).getVoucherNumber(), "payout_booked", request.reference(), "Stripe payout booked" + RequestMoney.exactNote(RequestMoney.minor(request.grossAmount(), "Stripe gross amount")), RequestMoney.auditKronor(RequestMoney.minor(request.grossAmount(), "Stripe gross amount")), authorizationHeader);
     return entries;
   }
 
@@ -213,9 +217,9 @@ public class AccountingController {
       csv.append(filing.getPeriodFrom()).append(",")
           .append(filing.getPeriodTo()).append(",")
           .append(csvEscape(filing.getStatus())).append(",")
-          .append(reportWholeKrona(outputVatMinor, "momsarkivets utgående moms")).append(",")
-          .append(reportWholeKrona(inputVatMinor, "momsarkivets ingående moms")).append(",")
-          .append(reportWholeKrona(vatToPayMinor, "momsarkivets moms att betala")).append(",")
+          .append(RequestMoney.csv(outputVatMinor)).append(",")
+          .append(RequestMoney.csv(inputVatMinor)).append(",")
+          .append(RequestMoney.csv(vatToPayMinor)).append(",")
           .append(outputVatMinor).append(",")
           .append(inputVatMinor).append(",")
           .append(vatToPayMinor).append(",")
@@ -241,7 +245,7 @@ public class AccountingController {
     long totalVatToPayMinor = filings.stream()
         .mapToLong(filing -> minorOrWholeKrona(filing.getVatToPayMinor(), filing.getVatToPay()))
         .sum();
-    int totalVatToPay = reportWholeKrona(totalVatToPayMinor, "momsarkivets totalsumma");
+    int totalVatToPay = ReportAmounts.reportAmount(OreMath.declaredKronor(totalVatToPayMinor));
 
     auditService.record(
         "export",
@@ -250,7 +254,7 @@ public class AccountingController {
         "vat_filings_exported",
         "vat_filings",
         "VAT filings archive exported. Periods: " + filings.size()
-            + ". Events: " + auditEvents.size() + ".",
+            + ". Events: " + auditEvents.size() + "." + RequestMoney.exactNote(totalVatToPayMinor),
         totalVatToPay,
         authorizationHeader
     );
@@ -265,32 +269,19 @@ public class AccountingController {
     return minor == null ? Math.multiplyExact((long) wholeKrona, 100L) : minor;
   }
 
-  private int reportWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Momsarkivet innehåller ören i " + field + ". Exporten har stoppats för att undvika avrundningsfel.");
-    }
-    return ReportAmounts.reportAmount(amountMinor / 100L);
-  }
-
   private int auditAmount(List<JournalEntry> entries, String field) {
     long maxAmountMinor = 0L;
     for (JournalEntry entry : entries) {
       long debitMinor = entry.getDebitMinorValue();
       long creditMinor = entry.getCreditMinorValue();
-      auditWholeKrona(debitMinor, field + " debet");
-      auditWholeKrona(creditMinor, field + " kredit");
       maxAmountMinor = Math.max(maxAmountMinor, Math.max(debitMinor, creditMinor));
     }
     return auditWholeKrona(maxAmountMinor, field);
   }
 
+  /** The audit log holds whole kronor; the voucher itself keeps the exact ore. */
   private int auditWholeKrona(long amountMinor, String field) {
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Auditbeloppet innehåller ören i " + field + ". Händelsen har stoppats för att undvika avrundningsfel.");
-    }
-    return ReportAmounts.reportAmount(amountMinor / 100L);
+    return ReportAmounts.reportAmount(OreMath.declaredKronor(amountMinor));
   }
 
   @PostMapping("/vat-filings")

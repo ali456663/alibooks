@@ -98,18 +98,23 @@ try {
         (3, 'M-1', 125, 12500, 0, 0, 'SEK', 1, '1930', '2026-09-02'),
         (4, 'M-1', 0, 0, 125, 12500, 'SEK', 1, '2018', '2026-09-02');
       INSERT INTO journal_voucher_registry VALUES ('V-1', 0, true), ('M-1', 0, true);`);
-    const guardedTables = ["supplier_invoices", "expenses", "card_purchases", "stripe_payouts",
-      "bank_reconciliation_entries", "vat_filings", "owner_transactions", "audit_events"];
+    const guardedTables = ["customer_orders", "invoice_payments", "supplier_invoices", "expenses", "card_purchases",
+      "stripe_payouts", "bank_reconciliation_entries", "vat_filings", "owner_transactions", "audit_events"];
     const migrationStatements = readFileSync(new URL("../db/migrations/001_startup_schema_patch.sql", import.meta.url), "utf8").split(/\r?\n/);
     const operationalGuardSql = migrationStatements.find(statement =>
       statement.startsWith("CREATE OR REPLACE FUNCTION guard_operational_money_integrity()"));
     assert.ok(operationalGuardSql, "Money guard migration statement must exist");
+    // Ore-capable document tables (step 4 of the ore migration) use the decimal guard.
+    const decimalGuardSql = migrationStatements.find(statement =>
+      statement.startsWith("CREATE OR REPLACE FUNCTION guard_decimal_money_integrity()"));
+    assert.ok(decimalGuardSql, "Decimal money guard migration statement must exist");
     const guardTriggers = Object.fromEntries(guardedTables.map(table => {
-      const statement = migrationStatements.find(line => line.startsWith(`CREATE TRIGGER a_${table}_money_integrity_guard `));
+      const statement = migrationStatements.find(line => line.startsWith("CREATE TRIGGER a_")
+        && line.includes(`_money_integrity_guard BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW`));
       assert.ok(statement, `Money guard trigger migration must exist for ${table}`);
       return [table, statement];
     }));
-    sql(source, `${operationalGuardSql}\n${Object.values(guardTriggers).join("\n")}`);
+    sql(source, `${operationalGuardSql}\n${decimalGuardSql}\n${Object.values(guardTriggers).join("\n")}`);
     const dump = path.join(root, "fixture.dump");
     function backup() {
       docker(["exec", source, "pg_dump", "-U", "postgres", "-d", "alibooks_restore_test", "-Fc", "-f", "/tmp/fixture.dump"]);
@@ -123,7 +128,7 @@ try {
     assert.equal(good.moneyModel.currency, "SEK");
     assert.equal(good.moneyModel.minorUnitExponent, 2);
     assert.equal(good.moneyModel.moneyColumnsVerified, 32);
-    assert.equal(good.moneyModel.operationalMoneyGuardsVerified, 8);
+    assert.equal(good.moneyModel.moneyGuardsVerified, 10);
     assert.equal(good.moneyModel.sealedVouchersVerified, 2);
     assert.deepEqual(good.voucherEvidence, { archiveSchema: "present", archivedVouchersVerified: 1, vouchersMissingEvidence: 0 });
     assert.deepEqual(good.invoiceOriginals, { archiveSchema: "present", archivedInvoicesVerified: 1, issuedWithoutOriginals: 0 });
@@ -173,12 +178,12 @@ try {
     console.log("PASS: no-op audit history guard blocks restore approval"); passed++;
 
     sql(source, "ALTER TABLE expenses DISABLE TRIGGER a_expenses_money_integrity_guard;"); backup();
-    await assert.rejects(verifyBackup(dump, receipts), /missing enabled operational money integrity guards/);
+    await assert.rejects(verifyBackup(dump, receipts), /missing enabled money integrity guards/);
     sql(source, "ALTER TABLE expenses ENABLE TRIGGER a_expenses_money_integrity_guard;");
     console.log("PASS: disabled money guard blocks restore approval"); passed++;
 
     sql(source, "DROP TRIGGER a_card_purchases_money_integrity_guard ON card_purchases;"); backup();
-    await assert.rejects(verifyBackup(dump, receipts), /missing enabled operational money integrity guards/);
+    await assert.rejects(verifyBackup(dump, receipts), /missing enabled money integrity guards/);
     sql(source, guardTriggers.card_purchases);
     console.log("PASS: missing money guard blocks restore approval"); passed++;
 
@@ -323,6 +328,18 @@ try {
     sql(source, "DELETE FROM journal_entries WHERE voucher_number = 'M-legacy'; DELETE FROM journal_voucher_registry WHERE voucher_number = 'M-legacy';"); backup();
     console.log("PASS: historical manual voucher without evidence is reported separately"); passed++;
 
+    // Step 2 of the ore migration: the journal holds exact ore in numeric(19,2).
+    sql(source, "ALTER TABLE journal_entries ALTER COLUMN debit TYPE numeric(19,2), ALTER COLUMN credit TYPE numeric(19,2);");
+    sql(source, `INSERT INTO journal_entries VALUES (7, 'M-ore', 1250.50, 125050, 0, 0, 'SEK', NULL, '1930', '2026-09-04'),
+      (8, 'M-ore', 0, 0, 1250.50, 125050, 'SEK', NULL, '3001', '2026-09-04');
+      INSERT INTO journal_voucher_registry VALUES ('M-ore', 0, true);`); backup();
+    assert.equal((await verifyBackup(dump, receipts)).voucherEvidence.vouchersMissingEvidence, 1);
+    console.log("PASS: balanced journal voucher with ore is approved after restore"); passed++;
+    sql(source, "UPDATE journal_entries SET credit_minor = 125049 WHERE id = 8;"); backup();
+    await assert.rejects(verifyBackup(dump, receipts), /journal_entries.credit/);
+    console.log("PASS: journal ore that disagree with the ore shadow block restore approval"); passed++;
+    sql(source, "DELETE FROM journal_entries WHERE voucher_number = 'M-ore'; DELETE FROM journal_voucher_registry WHERE voucher_number = 'M-ore';"); backup();
+
     const deploy = readFileSync(new URL("./ec2-deploy.sh", import.meta.url), "utf8").replaceAll("\r\n", "\n");
     function deployProbe(id, mount) {
       const stub = `COMPOSE_FILE=/etc/hosts
@@ -431,16 +448,16 @@ sh() {
 
     sql(source, "INSERT INTO supplier_invoice_payments VALUES (2, 125.50, 12550, 'SEK');");
     backup();
-    await assert.rejects(verifyBackup(dump, receipts), /supplier_invoice_payments.amount/);
+    await verifyBackup(dump, receipts);
     sql(source, "DELETE FROM supplier_invoice_payments WHERE id = 2;");
-    console.log("PASS: exact-cent fractional supplier payment blocks restore approval"); passed++;
+    console.log("PASS: exact ore supplier payment passes restore approval"); passed++;
 
     sql(source, "ALTER TABLE invoice_payments ALTER COLUMN amount TYPE numeric;");
     sql(source, "INSERT INTO invoice_payments VALUES (1, 125.50, 12550, 'SEK');");
     backup();
-    await assert.rejects(verifyBackup(dump, receipts), /invoice_payments.amount/);
+    await verifyBackup(dump, receipts);
     sql(source, "DELETE FROM invoice_payments WHERE id = 1;");
-    console.log("PASS: historical fractional customer payment blocks restore approval"); passed++;
+    console.log("PASS: exact ore customer payment passes restore approval"); passed++;
 
     sql(source, "ALTER TABLE expenses ALTER COLUMN net_amount TYPE numeric; "
       + "ALTER TABLE expenses ALTER COLUMN total_amount TYPE numeric; "
@@ -449,12 +466,12 @@ sh() {
       + "total_amount = 125.50, total_amount_minor = 12550 WHERE id = 1; "
       + "ALTER TABLE expenses ENABLE TRIGGER a_expenses_money_integrity_guard;");
     backup();
-    await assert.rejects(verifyBackup(dump, receipts), /expenses.net_amount/);
+    await verifyBackup(dump, receipts);
     sql(source, "ALTER TABLE expenses DISABLE TRIGGER a_expenses_money_integrity_guard; "
       + "UPDATE expenses SET net_amount = 125, net_amount_minor = 12500, "
       + "total_amount = 125, total_amount_minor = 12500 WHERE id = 1; "
       + "ALTER TABLE expenses ENABLE TRIGGER a_expenses_money_integrity_guard;");
-    console.log("PASS: exact-cent fractional expense blocks restore approval while legacy APIs use kronor"); passed++;
+    console.log("PASS: exact ore expense passes restore approval"); passed++;
 
     sql(source, "INSERT INTO expenses (id, receipt_storage_path, receipt_sha256, net_amount, net_amount_minor, vat_amount, vat_amount_minor, total_amount, total_amount_minor, currency_code) VALUES (2, NULL, NULL, 0, 0, 0, 0, 0, 0, 'SEK');"); backup();
     assert.equal((await verifyBackup(dump, receipts)).expensesWithoutReceipts, 1);
@@ -515,8 +532,8 @@ sh() {
     console.log("PASS: invalid dump blocks verification"); passed++;
 
   });
-  assert.equal(passed, 61);
-  console.log(`Backup/restore integration: ${passed}/61 passed. Synthetic fixtures, not a production backup approval.`);
+  assert.equal(passed, 63);
+  console.log(`Backup/restore integration: ${passed}/63 passed. Synthetic fixtures, not a production backup approval.`);
 } finally {
   // root is the unique directory returned by mkdtempSync, never user input.
   assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));

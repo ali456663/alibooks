@@ -8,7 +8,8 @@ import java.util.List;
 import org.springframework.stereotype.Service;
 import se.cloudshop.accounting.JournalEntry;
 import se.cloudshop.accounting.AccountingService;
-import se.cloudshop.accounting.VatReport;
+import se.cloudshop.accounting.VatMinorService;
+import se.cloudshop.money.ReportMoney;
 import se.cloudshop.expense.ExpenseRepository;
 import se.cloudshop.order.Order;
 import se.cloudshop.order.OrderRepository;
@@ -19,15 +20,24 @@ public class ReminderService {
   private final OrderRepository orderRepository;
   private final ExpenseRepository expenseRepository;
   private final AccountingService accountingService;
+  private final VatMinorService vatMinorService;
 
   public ReminderService(
       OrderRepository orderRepository,
       ExpenseRepository expenseRepository,
-      AccountingService accountingService
+      AccountingService accountingService,
+      VatMinorService vatMinorService
   ) {
     this.orderRepository = orderRepository;
     this.expenseRepository = expenseRepository;
     this.accountingService = accountingService;
+    this.vatMinorService = vatMinorService;
+  }
+
+  // Exact in ore, so a journal row with ore does not stop reminders or the
+  // advisor summary. Same scope as the VAT report: settlement vouchers excluded.
+  private long vatToPayMinor() {
+    return vatMinorService.create(null, null).vatToPayMinor();
   }
 
   public List<Reminder> createReminders() {
@@ -47,7 +57,7 @@ public class ReminderService {
         .filter(invoice -> !invoice.getDueDate().isBefore(LocalDate.now()))
         .filter(invoice -> ChronoUnit.DAYS.between(LocalDate.now(), invoice.getDueDate()) <= 5)
         .count();
-    VatReport vatReport = accountingService.createVatReport();
+    long vatToPayMinor = vatToPayMinor();
 
     if (unpaidInvoices > 0) {
       reminders.add(new Reminder(
@@ -76,11 +86,11 @@ public class ReminderService {
       ));
     }
 
-    if (vatReport.vatToPay() > 0) {
+    if (vatToPayMinor > 0) {
       reminders.add(new Reminder(
           "VAT",
           "Moms att betala / VAT to pay",
-          "Nuvarande momsrapport visar " + vatReport.vatToPay() + " SEK att betala.",
+          "Nuvarande momsrapport visar " + ReportMoney.text(vatToPayMinor) + " SEK att betala.",
           "important"
       ));
     }
@@ -167,7 +177,7 @@ public class ReminderService {
         .filter(invoice -> invoice.getDueDate().isBefore(LocalDate.now()))
         .count();
     long expenses = expenseRepository.count();
-    VatReport vatReport = accountingService.createVatReport();
+    long vatToPayMinor = vatToPayMinor();
 
     StringBuilder message = new StringBuilder();
     message.append("Du har ")
@@ -183,13 +193,13 @@ public class ReminderService {
           .append(" obetald faktura har passerat forfallodatum. ");
     }
 
-    if (vatReport.vatToPay() > 0) {
+    if (vatToPayMinor > 0) {
       message.append("Momsrapporten visar ")
-          .append(vatReport.vatToPay())
+          .append(ReportMoney.text(vatToPayMinor))
           .append(" SEK att betala. ");
-    } else if (vatReport.vatToPay() < 0) {
+    } else if (vatToPayMinor < 0) {
       message.append("Momsrapporten visar ")
-          .append(Math.abs(vatReport.vatToPay()))
+          .append(ReportMoney.text(Math.negateExact(vatToPayMinor)))
           .append(" SEK att fa tillbaka. ");
     } else {
       message.append("Momsrapporten ar just nu neutral. ");

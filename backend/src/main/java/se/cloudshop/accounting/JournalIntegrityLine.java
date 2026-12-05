@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 public record JournalIntegrityLine(
@@ -10,8 +11,8 @@ public record JournalIntegrityLine(
     String accountNumber,
     String accountName,
     String description,
-    int debit,
-    int credit,
+    BigDecimal debit,
+    BigDecimal credit,
     String sourceType,
     String sourceReference,
     String evidenceStatus,

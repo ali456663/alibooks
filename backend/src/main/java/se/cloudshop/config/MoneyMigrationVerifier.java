@@ -36,26 +36,37 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
   private static final Logger log = LoggerFactory.getLogger(MoneyMigrationVerifier.class);
   private static final String CURRENCY = "SEK";
   private static final String MIGRATION_KEY = "core-minor-v2-verified";
-  // Deliberately remains false until every API, write path and report uses minor units.
-  private static final boolean API_MINOR_UNIT_AUTHORITATIVE = false;
+  // True since 2026-12-05: every booking API and write path takes and stores exact ore.
+  // Only the audit log's amount column and the VAT return boxes stay whole kronor by
+  // design; fractional values there are still blocked below. Cutover additionally needs
+  // the seven-day zero-issue streak and a verified restore rehearsal in production.
+  private static final boolean API_MINOR_UNIT_AUTHORITATIVE = true;
+  static final String CUTOVER_LATCH_KEY = "minor-authoritative-cutover-v1";
+  // Same markers as the zero-issue streak: a latch older than any of them is not valid.
+  static final List<String> CUTOVER_GUARD_MARKERS = List.of(
+      "journal-money-guard-v1", "journal-posted-immutable-v1", "journal-voucher-balance-v1",
+      "journal-voucher-seal-v1", "supplier-payment-exact-v1", "customer-payment-exact-v1",
+      "customer-order-exact-v1", "product-money-guard-v1", "journal-entry-numeric-v1",
+      "expense-numeric-v1", "supplier-numeric-v1", "bank-numeric-v1", "card-numeric-v1",
+      "invoice-numeric-v1", "owner-numeric-v1", "stripe-numeric-v1");
   private static final List<RequiredTrigger> REQUIRED_TRIGGERS = List.of(
       new RequiredTrigger("products", "products_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("products", "a_products_money_integrity_guard", "guard_product_money_integrity"),
       new RequiredTrigger("customer_orders", "customer_orders_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("customer_orders", "a_customer_orders_money_integrity_guard", "guard_customer_order_money_integrity"),
+      new RequiredTrigger("customer_orders", "a_customer_orders_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("invoice_payments", "invoice_payments_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("invoice_payments", "a_invoice_payment_money_integrity_guard", "guard_customer_payment_money_integrity"),
+      new RequiredTrigger("invoice_payments", "a_invoice_payment_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("supplier_invoices", "supplier_invoices_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("supplier_invoice_payments", "supplier_invoice_payments_money_shadow_sync", "sync_supplier_payment_shadow_fields"),
       new RequiredTrigger("expenses", "expenses_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("expenses", "a_expenses_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("expenses", "a_expenses_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("card_purchases", "card_purchases_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("card_purchases", "a_card_purchases_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("card_purchases", "a_card_purchases_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("stripe_payouts", "stripe_payouts_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("stripe_payouts", "a_stripe_payouts_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("stripe_payouts", "a_stripe_payouts_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("bank_reconciliation_entries", "bank_reconciliation_entries_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("bank_reconciliation_entries", "a_bank_reconciliation_entries_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("bank_reconciliation_entries", "a_bank_reconciliation_entries_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("vat_filings", "vat_filings_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("vat_filings", "a_vat_filings_money_integrity_guard", "guard_operational_money_integrity"),
       new RequiredTrigger("journal_entries", "journal_entries_money_shadow_sync", "sync_money_shadow_fields"),
@@ -68,43 +79,45 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       new RequiredTrigger("audit_events", "audit_events_immutable", "protect_audit_event", 27, false),
       new RequiredTrigger("audit_events", "audit_events_no_truncate", "protect_audit_event", 34, false),
       new RequiredTrigger("owner_transactions", "owner_transactions_money_shadow_sync", "sync_money_shadow_fields"),
-      new RequiredTrigger("owner_transactions", "a_owner_transactions_money_integrity_guard", "guard_operational_money_integrity"),
+      new RequiredTrigger("owner_transactions", "a_owner_transactions_money_integrity_guard", "guard_decimal_money_integrity"),
       new RequiredTrigger("audit_events", "audit_events_money_shadow_sync", "sync_money_shadow_fields"),
       new RequiredTrigger("audit_events", "a_audit_events_money_integrity_guard", "guard_operational_money_integrity")
   );
 
   private static final List<MoneyColumn> MONEY_COLUMNS = List.of(
-      new MoneyColumn("products", "price", "price_minor"),
-      new MoneyColumn("products", "discount_price", "discount_price_minor"),
-      new MoneyColumn("customer_orders", "ordinary_price", "ordinary_price_minor"),
-      new MoneyColumn("customer_orders", "discount_amount", "discount_amount_minor"),
-      new MoneyColumn("customer_orders", "net_amount", "net_amount_minor"),
-      new MoneyColumn("customer_orders", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("customer_orders", "total_amount", "total_amount_minor"),
-      new MoneyColumn("customer_orders", "paid_amount", "paid_amount_minor"),
-      new MoneyColumn("customer_orders", "refunded_amount", "refunded_amount_minor"),
-      new MoneyColumn("invoice_payments", "amount", "amount_minor"),
-      new MoneyColumn("supplier_invoices", "total_amount", "total_amount_minor"),
-      new MoneyColumn("supplier_invoices", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("supplier_invoices", "net_amount", "net_amount_minor"),
-      new MoneyColumn("supplier_invoices", "paid_amount", "paid_amount_minor"),
-      new MoneyColumn("supplier_invoice_payments", "amount", "amount_minor"),
-      new MoneyColumn("expenses", "net_amount", "net_amount_minor"),
-      new MoneyColumn("expenses", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("expenses", "total_amount", "total_amount_minor"),
-      new MoneyColumn("card_purchases", "net_amount", "net_amount_minor"),
-      new MoneyColumn("card_purchases", "vat_amount", "vat_amount_minor"),
-      new MoneyColumn("card_purchases", "total_amount", "total_amount_minor"),
-      new MoneyColumn("stripe_payouts", "gross_amount", "gross_amount_minor"),
-      new MoneyColumn("stripe_payouts", "fee_amount", "fee_amount_minor"),
-      new MoneyColumn("stripe_payouts", "net_amount", "net_amount_minor"),
-      new MoneyColumn("bank_reconciliation_entries", "amount", "amount_minor"),
+      new MoneyColumn("products", "price", "price_minor", true),
+      new MoneyColumn("products", "discount_price", "discount_price_minor", true),
+      new MoneyColumn("customer_orders", "ordinary_price", "ordinary_price_minor", true),
+      new MoneyColumn("customer_orders", "discount_amount", "discount_amount_minor", true),
+      new MoneyColumn("customer_orders", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("customer_orders", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("customer_orders", "total_amount", "total_amount_minor", true),
+      new MoneyColumn("customer_orders", "paid_amount", "paid_amount_minor", true),
+      new MoneyColumn("customer_orders", "refunded_amount", "refunded_amount_minor", true),
+      new MoneyColumn("invoice_payments", "amount", "amount_minor", true),
+      new MoneyColumn("supplier_invoices", "total_amount", "total_amount_minor", true),
+      new MoneyColumn("supplier_invoices", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("supplier_invoices", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("supplier_invoices", "paid_amount", "paid_amount_minor", true),
+      new MoneyColumn("supplier_invoice_payments", "amount", "amount_minor", true),
+      // numeric(19,2) since step 4 of the ore migration: receipts keep exact ore.
+      new MoneyColumn("expenses", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("expenses", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("expenses", "total_amount", "total_amount_minor", true),
+      new MoneyColumn("card_purchases", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("card_purchases", "vat_amount", "vat_amount_minor", true),
+      new MoneyColumn("card_purchases", "total_amount", "total_amount_minor", true),
+      new MoneyColumn("stripe_payouts", "gross_amount", "gross_amount_minor", true),
+      new MoneyColumn("stripe_payouts", "fee_amount", "fee_amount_minor", true),
+      new MoneyColumn("stripe_payouts", "net_amount", "net_amount_minor", true),
+      new MoneyColumn("bank_reconciliation_entries", "amount", "amount_minor", true),
       new MoneyColumn("vat_filings", "output_vat", "output_vat_minor"),
       new MoneyColumn("vat_filings", "input_vat", "input_vat_minor"),
       new MoneyColumn("vat_filings", "vat_to_pay", "vat_to_pay_minor"),
-      new MoneyColumn("journal_entries", "debit", "debit_minor"),
-      new MoneyColumn("journal_entries", "credit", "credit_minor"),
-      new MoneyColumn("owner_transactions", "amount", "amount_minor"),
+      // numeric(19,2) since step 2 of the ore migration: ore are exact here.
+      new MoneyColumn("journal_entries", "debit", "debit_minor", true),
+      new MoneyColumn("journal_entries", "credit", "credit_minor", true),
+      new MoneyColumn("owner_transactions", "amount", "amount_minor", true),
       new MoneyColumn("audit_events", "amount", "amount_minor")
   );
   private static final List<String> MONEY_TABLES = List.of(
@@ -112,6 +125,19 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       "expenses", "card_purchases", "stripe_payouts", "bank_reconciliation_entries",
       "vat_filings", "supplier_invoice_payments", "journal_entries", "owner_transactions",
       "audit_events");
+  // Tables whose kronor columns are numeric(19,2) and may hold ore.
+  private static final List<NumericTable> NUMERIC_TABLES = List.of(
+      new NumericTable("journal_entries", List.of("debit", "credit")),
+      new NumericTable("expenses", List.of("net_amount", "vat_amount", "total_amount")),
+      new NumericTable("supplier_invoices", List.of("total_amount", "vat_amount", "net_amount", "paid_amount")),
+      new NumericTable("supplier_invoice_payments", List.of("amount")),
+      new NumericTable("card_purchases", List.of("net_amount", "vat_amount", "total_amount")),
+      new NumericTable("products", List.of("price", "discount_price")),
+      new NumericTable("customer_orders", List.of("ordinary_price", "discount_amount", "net_amount", "vat_amount", "total_amount", "paid_amount", "refunded_amount")),
+      new NumericTable("invoice_payments", List.of("amount")),
+      new NumericTable("owner_transactions", List.of("amount")),
+      new NumericTable("stripe_payouts", List.of("gross_amount", "fee_amount", "net_amount")),
+      new NumericTable("bank_reconciliation_entries", List.of("amount")));
   private static final List<String> REQUIRED_CHECK_NAMES = requiredCheckNames();
 
   private final JdbcTemplate jdbcTemplate;
@@ -193,7 +219,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
           + " WHERE " + column.legacyColumn() + " IS NOT NULL AND " + column.minorColumn()
           + " IS NOT NULL AND " + column.minorColumn() + " <> ROUND(CAST(" + column.legacyColumn()
           + " AS numeric) * " + minorUnitFactor + ", 0)");
-      long fractionalLegacy = API_MINOR_UNIT_AUTHORITATIVE ? 0L
+      long fractionalLegacy = column.oreAllowed() ? 0L
           : count("SELECT COUNT(*) FROM " + column.table() + " WHERE " + column.legacyColumn()
               + " IS NOT NULL AND CAST(" + column.legacyColumn() + " AS numeric) "
               + "<> TRUNC(CAST(" + column.legacyColumn() + " AS numeric))");
@@ -215,6 +241,24 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       if (totalIssues > 0) {
         failures.add(column.table() + "." + column.legacyColumn() + " has "
             + totalIssues + " non-exact row(s)");
+      }
+    }
+
+    // Ore in journal_entries and expenses are only exact if the kronor columns
+    // really are numeric(19,2); an integer column would have rejected them and a
+    // wider scale could hold values the ore shadow cannot.
+    for (NumericTable numericTable : NUMERIC_TABLES) {
+      String columnList = String.join(", ", numericTable.columns().stream().map(name -> "'" + name + "'").toList());
+      long wrongType = count("SELECT COUNT(*) FROM information_schema.columns "
+          + "WHERE table_schema = current_schema() AND table_name = '" + numericTable.table() + "' "
+          + "AND column_name IN (" + columnList + ") AND (data_type <> 'numeric' "
+          + "OR numeric_precision IS DISTINCT FROM 19 OR numeric_scale IS DISTINCT FROM 2)");
+      issueCount = Math.addExact(issueCount, wrongType);
+      recordCheck(runId, "schema:" + numericTable.table() + ".numeric", numericTable.columns().size(), wrongType,
+          numericTable.table() + "." + String.join("/", numericTable.columns()) + " must be numeric(19,2)");
+      if (wrongType > 0) {
+        failures.add(numericTable.table() + "." + String.join("/", numericTable.columns())
+            + " must be numeric(19,2); run db/migrations/001_startup_schema_patch.sql");
       }
     }
 
@@ -446,7 +490,23 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
             + "WHERE migration_key = 'customer-order-exact-v1') "
             + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
-            + "WHERE migration_key = 'product-money-guard-v1')",
+            + "WHERE migration_key = 'product-money-guard-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'journal-entry-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'expense-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'supplier-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'bank-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'card-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'invoice-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'owner-numeric-v1') "
+            + "AND finished_at >= (SELECT applied_at FROM money_migration_ledger "
+            + "WHERE migration_key = 'stripe-numeric-v1')",
         Long.class, MIGRATION_KEY, maxFullCheckAgeHours);
     return count != null && count > 0 && triggerCount() == REQUIRED_TRIGGERS.size()
         && latestFullRunHasRequiredChecks();
@@ -474,6 +534,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
       names.add("shadow:" + column.table() + "." + column.legacyColumn());
     }
     names.add("legacy:whole-krona");
+    for (NumericTable numericTable : NUMERIC_TABLES) {
+      names.add("schema:" + numericTable.table() + ".numeric");
+    }
     for (String table : MONEY_TABLES) {
       names.add("currency:" + table);
     }
@@ -543,6 +606,7 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
 
   private static List<String> triggerArguments(RequiredTrigger trigger) {
     if (!"guard_operational_money_integrity".equals(trigger.function())
+        && !"guard_decimal_money_integrity".equals(trigger.function())
         && !"guard_customer_order_money_integrity".equals(trigger.function())) {
       return List.of();
     }
@@ -559,17 +623,57 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
     return List.copyOf(arguments);
   }
 
+  // The seven-day streak is a one-time cutover gate. Once it has been met together with a
+  // verified restore, the cutover is latched so that a computer that is switched off for a
+  // weekend does not fall back to whole kronor. Every check must still be fresh and clean,
+  // and a newer migration marker invalidates the latch until the gate is met again.
   private void putCutoverStatus(Map<String, Object> target) {
     int streak = zeroIssueFullCheckStreak();
     boolean restoreVerified = verifiedBackupRestore();
-    boolean eligible = streak >= 7 && restoreVerified && API_MINOR_UNIT_AUTHORITATIVE;
+    boolean latched = cutoverLatched();
+    boolean currentCheckVerified = Boolean.TRUE.equals(target.get("verified"));
+    boolean eligible = (streak >= 7 || latched) && restoreVerified && API_MINOR_UNIT_AUTHORITATIVE;
+    if (eligible && !latched && currentCheckVerified) {
+      latched = recordCutoverLatch();
+    }
     target.put("zeroIssueFullCheckStreak", streak);
     target.put("requiredZeroIssueFullChecks", 7);
     target.put("verifiedBackupRestore", restoreVerified);
     target.put("apiMinorUnitAuthoritative", API_MINOR_UNIT_AUTHORITATIVE);
+    target.put("cutoverLatched", latched);
     target.put("cutoverEligible", eligible);
-    target.put("readyForAuthoritativeCutover", eligible);
-    target.put("cutoverBlockers", cutoverBlockers(streak, restoreVerified));
+    target.put("readyForAuthoritativeCutover", eligible && currentCheckVerified);
+    target.put("cutoverBlockers", cutoverBlockers(streak, latched, restoreVerified));
+  }
+
+  private boolean cutoverLatched() {
+    try {
+      Long count = jdbcTemplate.queryForObject(
+          "SELECT COUNT(*) FROM money_migration_ledger latch WHERE latch.migration_key = '"
+              + CUTOVER_LATCH_KEY + "' AND latch.target_unit = 'minor-authoritative' "
+              + "AND (SELECT COUNT(*) FROM money_migration_ledger marker WHERE marker.migration_key IN ("
+              + CUTOVER_GUARD_MARKERS.stream().map(key -> "'" + key + "'").collect(java.util.stream.Collectors.joining(", "))
+              + ") AND marker.applied_at <= latch.applied_at) = " + CUTOVER_GUARD_MARKERS.size(),
+          Long.class);
+      return count != null && count > 0;
+    } catch (RuntimeException exception) {
+      log.warn("Could not read money migration cutover latch; requiring the seven-day gate.", exception);
+      return false;
+    }
+  }
+
+  private boolean recordCutoverLatch() {
+    try {
+      jdbcTemplate.update("INSERT INTO money_migration_ledger (migration_key, source_unit, target_unit) "
+          + "VALUES ('" + CUTOVER_LATCH_KEY + "', 'seven-day-streak', 'minor-authoritative') "
+          + "ON CONFLICT (migration_key) DO UPDATE SET source_unit = EXCLUDED.source_unit, "
+          + "target_unit = EXCLUDED.target_unit, applied_at = CURRENT_TIMESTAMP");
+      log.info("Money migration cutover latched after seven clean days and a verified restore.");
+      return true;
+    } catch (RuntimeException exception) {
+      log.warn("Could not record money migration cutover latch.", exception);
+      return false;
+    }
   }
 
   private int zeroIssueFullCheckStreak() {
@@ -579,22 +683,10 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
               + "BOOL_AND(state = 'VERIFIED' AND issue_count = 0 AND finished_at IS NOT NULL) AS clean, "
               + "BOOL_OR(finished_at >= CURRENT_TIMESTAMP - (? * INTERVAL '1 hour')) AS fresh "
               + "FROM money_migration_runs WHERE migration_key = ? AND mode = 'full' "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-money-guard-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-posted-immutable-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-voucher-balance-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'journal-voucher-seal-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'supplier-payment-exact-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'customer-payment-exact-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'customer-order-exact-v1') "
-              + "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
-              + "WHERE migration_key = 'product-money-guard-v1') "
+              + CUTOVER_GUARD_MARKERS.stream()
+                  .map(key -> "AND COALESCE(finished_at, started_at) >= (SELECT applied_at FROM money_migration_ledger "
+                      + "WHERE migration_key = '" + key + "') ")
+                  .collect(java.util.stream.Collectors.joining())
               + "GROUP BY check_day ORDER BY check_day DESC LIMIT 7",
           maxFullCheckAgeHours, MIGRATION_KEY);
       if (rows.isEmpty() || !Boolean.TRUE.equals(rows.getFirst().get("fresh"))) {
@@ -652,9 +744,9 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
     }
   }
 
-  private List<String> cutoverBlockers(int streak, boolean restoreVerified) {
+  private List<String> cutoverBlockers(int streak, boolean latched, boolean restoreVerified) {
     List<String> blockers = new ArrayList<>();
-    if (streak < 7) {
+    if (streak < 7 && !latched) {
       blockers.add("seven consecutive UTC days with zero-issue full checks are required");
     }
     if (!restoreVerified) {
@@ -723,7 +815,13 @@ public class MoneyMigrationVerifier implements CommandLineRunner {
         , runId, MIGRATION_KEY, table, field, issueCode, "currency_code must be SEK", CURRENCY);
   }
 
-  private record MoneyColumn(String table, String legacyColumn, String minorColumn) {
+  private record NumericTable(String table, List<String> columns) {
+  }
+
+  private record MoneyColumn(String table, String legacyColumn, String minorColumn, boolean oreAllowed) {
+    private MoneyColumn(String table, String legacyColumn, String minorColumn) {
+      this(table, legacyColumn, minorColumn, false);
+    }
   }
 
   private record RequiredTrigger(String table, String name, String function, int eventMask, boolean deferred) {

@@ -5,9 +5,10 @@ import AnimatedGlowingSearchBar from "./components/ui/AnimatedGlowingSearchBar.j
 import HeroErrorBoundary from "./components/ui/hero-error-boundary.jsx";
 import { readReportResponse } from "./lib/report-response.js";
 import { formatMinorAmount } from "./lib/minor-money.js";
+import { addMoney, formatKronor, normalizeJournalEntries, parseOreInput, toMinor } from "./lib/journal-money.js";
 import SubledgerControl from "./components/ui/SubledgerControl.jsx";
 import BankJournalLink from "./components/ui/BankJournalLink.jsx";
-import { parseWholeSekInput, verifiedSieLines } from "./lib/import-money.js";
+import { verifiedSieLines } from "./lib/import-money.js";
 import { analyzeSieText } from "./lib/sie-analysis.js";
 import { parseBankCsv, splitCsvLine } from "./lib/bank-csv.js";
 import { identifyBankRows, bankRowPayload, bankPaymentPayload, bankRequest, uniqueBankInvoice } from "./lib/bank-booking.js";
@@ -525,6 +526,24 @@ function serviceHasInvoicePrice(service) {
   return serviceEffectivePrice(service) > 0;
 }
 
+// Invoice VAT in ore: net times the rate, rounded once per invoice to whole ore,
+// half away from zero. Same rule as the backend (Order.calculateAmounts).
+function oreRoundedVat(netAmount, vatPercent) {
+  const rate = Number(vatPercent);
+  let netMinor;
+  try {
+    netMinor = toMinor(netAmount);
+  } catch {
+    return null;
+  }
+  const numerator = Math.abs(netMinor) * rate;
+  if (!Number.isSafeInteger(rate) || rate < 0 || !Number.isSafeInteger(numerator + 50)) {
+    return null;
+  }
+  const vatMinor = Math.floor((numerator + 50) / 100);
+  return (netMinor < 0 ? -vatMinor : vatMinor) / 100;
+}
+
 function exactWholeKronaVat(netAmount, vatPercent) {
   const net = Number(netAmount);
   const rate = Number(vatPercent);
@@ -537,31 +556,23 @@ function exactWholeKronaVat(netAmount, vatPercent) {
   return vatNumerator % 100 === 0 ? vatNumerator / 100 : null;
 }
 
-function exactWholeKronaTaxInclusiveSplit(totalAmount, vatPercent) {
-  const total = Number(totalAmount);
+// Splits a tax-inclusive amount in ore into net and VAT only when the split is
+// exact to the ore. Anything else is refused so no VAT amount is rounded here.
+function exactOreTaxInclusiveSplit(totalAmount, vatPercent) {
+  const totalMinor = Math.round(Number(totalAmount) * 100);
   const rate = Number(vatPercent);
-
-  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(rate) || rate < 0) {
-    return { netAmount: total, vatAmount: 0, vatError: true };
+  if (!Number.isSafeInteger(totalMinor) || totalMinor / 100 !== Number(totalAmount)
+      || !Number.isSafeInteger(rate) || rate < 0) {
+    return { netAmount: Number(totalAmount), vatAmount: 0, vatError: true };
   }
-
-  if (rate === 0) {
-    return { netAmount: total, vatAmount: 0, vatError: false };
-  }
-
-  const numerator = total * 100;
+  if (rate === 0) return { netAmount: totalMinor / 100, vatAmount: 0, vatError: false };
+  const numerator = totalMinor * 100;
   const denominator = 100 + rate;
-
   if (!Number.isSafeInteger(numerator) || numerator % denominator !== 0) {
-    return { netAmount: total, vatAmount: 0, vatError: true };
+    return { netAmount: totalMinor / 100, vatAmount: 0, vatError: true };
   }
-
-  const netAmount = numerator / denominator;
-  return {
-    netAmount,
-    vatAmount: total - netAmount,
-    vatError: false
-  };
+  const netMinor = numerator / denominator;
+  return { netAmount: netMinor / 100, vatAmount: (totalMinor - netMinor) / 100, vatError: false };
 }
 
 function invoicePreviewFor(service, quantityValue) {
@@ -570,13 +581,13 @@ function invoicePreviewFor(service, quantityValue) {
   }
 
   const quantity = Math.max(Number(quantityValue || 1), 1);
-  const ordinaryPrice = (service.price || 0) * quantity;
-  const netAmount = serviceEffectivePrice(service) * quantity;
-  const discountAmount = Math.max(ordinaryPrice - netAmount, 0);
+  const ordinaryPrice = (toMinor(service.price || 0) * quantity) / 100;
+  const netAmount = (toMinor(serviceEffectivePrice(service)) * quantity) / 100;
+  const discountAmount = Math.max(toMinor(ordinaryPrice) - toMinor(netAmount), 0) / 100;
   const vatPercent = Number(service.vatPercent ?? 25);
-  const vatAmount = exactWholeKronaVat(netAmount, vatPercent);
+  const vatAmount = oreRoundedVat(netAmount, vatPercent);
   const vatError = vatAmount === null;
-  const totalAmount = vatError ? null : netAmount + vatAmount;
+  const totalAmount = vatError ? null : addMoney(netAmount, vatAmount);
 
   return {
     quantity,
@@ -596,7 +607,7 @@ function invoiceVatAmount(item) {
     return Number(item.vatAmount) || 0;
   }
 
-  const calculatedVat = exactWholeKronaVat(
+  const calculatedVat = oreRoundedVat(
     invoiceNetAmount(item),
     Number(item.vatPercent ?? item.product?.vatPercent ?? 25)
   );
@@ -604,14 +615,14 @@ function invoiceVatAmount(item) {
 }
 
 function invoiceExpectedVat(item) {
-  return exactWholeKronaVat(
+  return oreRoundedVat(
     invoiceNetAmount(item),
     Number(item.vatPercent ?? item.product?.vatPercent ?? 25)
   );
 }
 
 function invoiceTotalAmount(item) {
-  return item.totalAmount || invoiceNetAmount(item) + invoiceVatAmount(item);
+  return item.totalAmount || addMoney(invoiceNetAmount(item), invoiceVatAmount(item));
 }
 
 function invoiceOrdinaryPrice(item) {
@@ -619,7 +630,7 @@ function invoiceOrdinaryPrice(item) {
 }
 
 function invoiceDiscountAmount(item) {
-  return item.discountAmount || Math.max(invoiceOrdinaryPrice(item) - invoiceNetAmount(item), 0);
+  return item.discountAmount || Math.max(toMinor(invoiceOrdinaryPrice(item)) - toMinor(invoiceNetAmount(item)), 0) / 100;
 }
 
 function invoicePaidAmount(item) {
@@ -635,7 +646,7 @@ function invoiceRemainingAmount(item) {
     return 0;
   }
 
-  return Math.max(invoiceTotalAmount(item) - invoicePaidAmount(item), 0);
+  return Math.max(toMinor(invoiceTotalAmount(item)) - toMinor(invoicePaidAmount(item)), 0) / 100;
 }
 
 function invoiceHasRegisteredPayment(item) {
@@ -647,7 +658,7 @@ function invoiceRefundableAmount(item) {
     return 0;
   }
 
-  return Math.max(invoicePaidAmount(item) - invoiceRefundedAmount(item), 0);
+  return Math.max(toMinor(invoicePaidAmount(item)) - toMinor(invoiceRefundedAmount(item)), 0) / 100;
 }
 
 function invoiceCanBeCredited(item) {
@@ -2241,9 +2252,10 @@ function App() {
       && manualVoucherDate <= accountingLockedThroughDate
   );
   const openingBalanceDateIsLocked = isAccountingDateLocked(openingBalanceDate);
-  const openingBalanceDebitTotal = openingBalanceLines.reduce((sum, line) => sum + Math.max(Number(line.debit || 0), 0), 0);
-  const openingBalanceCreditTotal = openingBalanceLines.reduce((sum, line) => sum + Math.max(Number(line.credit || 0), 0), 0);
-  const openingBalanceDifference = openingBalanceDebitTotal - openingBalanceCreditTotal;
+  // Sum in ore so that lines with ore balance exactly (0.10 + 0.20 === 0.30).
+  const openingBalanceDebitTotal = addMoney(...openingBalanceLines.map((line) => Math.max(Number(line.debit || 0), 0)));
+  const openingBalanceCreditTotal = addMoney(...openingBalanceLines.map((line) => Math.max(Number(line.credit || 0), 0)));
+  const openingBalanceDifference = addMoney(openingBalanceDebitTotal, -openingBalanceCreditTotal);
   const openingBalanceFilledLines = openingBalanceLines.filter((line) => line.accountNumber && (Number(line.debit || 0) > 0 || Number(line.credit || 0) > 0));
   const openingBalanceInvalidLineCount = openingBalanceLines.filter((line) => Number(line.debit || 0) > 0 && Number(line.credit || 0) > 0).length;
   const openingBalanceCanBook = token
@@ -2721,10 +2733,10 @@ function App() {
       if (vatPeriodFrom) query.set("from", vatPeriodFrom);
       if (vatPeriodTo) query.set("to", vatPeriodTo);
       const suffix = query.toString() ? `?${query.toString()}` : "";
-      const response = await fetch(`${apiUrl}/vat-report${suffix}`, {
+      const response = await fetch(`${apiUrl}/v2/vat-report${suffix}`, {
         headers: authHeaders(authToken)
       });
-      setVatReport(await readReportResponse(response, "vat", fallback));
+      setVatReport(await readReportResponse(response, "vatMinor", fallback));
     } catch (error) {
       setError(error?.message || fallback);
     }
@@ -3170,6 +3182,12 @@ function App() {
         headers: authHeaders(authToken)
       });
       const data = await response.json();
+      // An error body is an object, not a list; rendering it would crash the app.
+      if (!response.ok || !Array.isArray(data)) {
+        setReminders([]);
+        setError(data?.message || "Could not load reminders.");
+        return;
+      }
       setReminders(data);
     } catch {
       setError("Could not load reminders.");
@@ -3182,6 +3200,11 @@ function App() {
         headers: authHeaders(authToken)
       });
       const data = await response.json();
+      if (!response.ok) {
+        setAdvisorSummary(null);
+        setError(data?.message || "Could not load advisor summary.");
+        return;
+      }
       setAdvisorSummary(data);
     } catch {
       setError("Could not load advisor summary.");
@@ -3293,10 +3316,10 @@ function App() {
     setProfitAndLoss(null);
     const fallback = language === "sv" ? "Kunde inte ladda resultatrapport." : "Could not load profit and loss report.";
     try {
-      const response = await fetch(`${apiUrl}/profit-and-loss${selectedReportQuery(true)}`, {
+      const response = await fetch(`${apiUrl}/v2/profit-and-loss${selectedReportQuery(true)}`, {
         headers: authHeaders(authToken)
       });
-      setProfitAndLoss(await readReportResponse(response, "profit", fallback));
+      setProfitAndLoss(await readReportResponse(response, "profitMinor", fallback));
     } catch (error) {
       setError(error?.message || fallback);
     }
@@ -3306,10 +3329,10 @@ function App() {
     setBalanceReport(null);
     const fallback = language === "sv" ? "Kunde inte ladda balansrapport." : "Could not load balance report.";
     try {
-      const response = await fetch(`${apiUrl}/balance-report${selectedReportQuery(false)}`, {
+      const response = await fetch(`${apiUrl}/v2/balance-report${selectedReportQuery(false)}`, {
         headers: authHeaders(authToken)
       });
-      setBalanceReport(await readReportResponse(response, "balance", fallback));
+      setBalanceReport(await readReportResponse(response, "balanceMinor", fallback));
     } catch (error) {
       setError(error?.message || fallback);
     }
@@ -3341,7 +3364,15 @@ function App() {
         setError(apiErrorMessage(data, "Could not load journal entries."));
         return;
       }
-      setJournalEntries(data);
+      let normalizedEntries;
+      try {
+        normalizedEntries = normalizeJournalEntries(data);
+      } catch (error) {
+        setJournalEntries([]);
+        setError(error?.message || "Could not load journal entries.");
+        return;
+      }
+      setJournalEntries(normalizedEntries);
       loadJournalIntegrityReport(authToken);
     } catch {
       setError("Could not load journal entries.");
@@ -3776,16 +3807,17 @@ function App() {
     return language === "sv" ? "Obetald" : "Unpaid";
   }
 
+  // Supplier amounts hold ore; differences are taken in ore so 1250.50 - 100.25 stays 1150.25.
   function supplierInvoiceNetAmount(invoice) {
-    return Math.max(0, Number(invoice.totalAmount || 0) - Number(invoice.vatAmount || 0));
+    return Math.max(0, toMinor(invoice.totalAmount || 0) - toMinor(invoice.vatAmount || 0)) / 100;
   }
 
   function supplierInvoicePaidAmount(invoice) {
-    return Math.max(0, Number(invoice.paidAmount || 0));
+    return Math.max(0, toMinor(invoice.paidAmount || 0)) / 100;
   }
 
   function supplierInvoiceRemainingAmount(invoice) {
-    return Math.max(Number(invoice.totalAmount || 0) - supplierInvoicePaidAmount(invoice), 0);
+    return Math.max(toMinor(invoice.totalAmount || 0) - toMinor(supplierInvoicePaidAmount(invoice)), 0) / 100;
   }
 
   function supplierInvoiceIsOpenPayable(invoice) {
@@ -3861,8 +3893,10 @@ function App() {
     setError("");
 
     const supplier = suppliers.find((item) => String(item.id) === String(supplierInvoiceSupplierId));
-    const totalAmount = parseWholeSekInput(supplierInvoiceTotalAmount);
-    const vatAmount = parseWholeSekInput(supplierInvoiceVatAmount);
+    const totalMinor = parseOreInput(supplierInvoiceTotalAmount);
+    const vatMinor = parseOreInput(supplierInvoiceVatAmount);
+    const totalAmount = totalMinor === null ? null : totalMinor / 100;
+    const vatAmount = vatMinor === null ? null : vatMinor / 100;
 
     if (!supplier) {
       setSupplierMessage(language === "sv" ? "Valj leverantor." : "Choose supplier.");
@@ -3884,8 +3918,10 @@ function App() {
       return;
     }
 
-    if (totalAmount === null || vatAmount === null || totalAmount <= 0 || vatAmount < 0 || vatAmount > totalAmount) {
-      setSupplierMessage(language === "sv" ? "Kontrollera totalbelopp och moms." : "Check total amount and VAT.");
+    if (totalMinor === null || vatMinor === null || totalMinor <= 0 || vatMinor < 0 || vatMinor > totalMinor) {
+      setSupplierMessage(language === "sv"
+        ? "Kontrollera totalbelopp och moms (kronor med hogst tva decimaler, moms hogst totalbeloppet)."
+        : "Check total amount and VAT (SEK with at most two decimals, VAT at most the total).");
       return;
     }
 
@@ -3985,7 +4021,9 @@ function App() {
     const paymentInput = paidAmountOverride !== null && paidAmountOverride !== undefined
       ? paidAmountOverride
       : supplierPaymentAmounts[invoiceId] || remainingAmount;
-    const paidAmount = status === "paid" ? parseWholeSekInput(paymentInput) : 0;
+    const paidMinor = status === "paid" ? parseOreInput(paymentInput) : 0;
+    const paidAmount = paidMinor === null ? null : paidMinor / 100;
+    const remainingMinor = toMinor(remainingAmount);
     const paymentReference = paymentReferenceOverride || supplierPaymentReferences[invoiceId] || "";
 
     if (status !== "paid" && currentInvoice && (["paid", "partial", "booked"].includes(currentInvoice.status) || supplierInvoicePaidAmount(currentInvoice) > 0)) {
@@ -3995,17 +4033,17 @@ function App() {
       return;
     }
 
-    if (status === "paid" && paidAmount === null) {
-      setSupplierMessage(language === "sv" ? "Betalbelopp maste anges i hela kronor tills ore-stod ar klart." : "Payment amount must be entered in whole SEK until minor-unit support is complete.");
+    if (status === "paid" && paidMinor === null) {
+      setSupplierMessage(language === "sv" ? "Ange betalbeloppet i kronor med hogst tva decimaler." : "Enter the payment amount in SEK with at most two decimals.");
       return;
     }
 
-    if (status === "paid" && paidAmount <= 0) {
+    if (status === "paid" && paidMinor <= 0) {
       setSupplierMessage(language === "sv" ? "Skriv ett betalbelopp som ar storre an 0." : "Enter a payment amount greater than 0.");
       return;
     }
 
-    if (status === "paid" && paidAmount > remainingAmount) {
+    if (status === "paid" && paidMinor > remainingMinor) {
       setSupplierMessage(language === "sv" ? "Betalbeloppet kan inte vara storre an kvar att betala." : "Payment amount cannot be greater than remaining amount.");
       return;
     }
@@ -4045,8 +4083,8 @@ function App() {
             ? `Leverantorsfakturan ar fullbetald och bokford mot ${supplierPaymentBookingText}.`
             : `Supplier invoice is fully paid and booked against ${supplierPaymentBookingText}.`)
           : (language === "sv"
-            ? `Delbetalning pa ${paidAmount} SEK bokfordes mot ${supplierPaymentBookingText}.`
-            : `Partial payment of ${paidAmount} SEK booked against ${supplierPaymentBookingText}.`));
+            ? `Delbetalning pa ${formatKronor(paidAmount, language)} bokfordes mot ${supplierPaymentBookingText}.`
+            : `Partial payment of ${formatKronor(paidAmount, language)} booked against ${supplierPaymentBookingText}.`));
       } else if (status === "booked") {
         setSupplierMessage(settings?.accountingMethod === "CASH_METHOD"
           ? (language === "sv"
@@ -4061,7 +4099,7 @@ function App() {
       invoice.id === invoiceId
         ? status === "paid"
           ? (() => {
-            const nextPaidAmount = Math.min(Number(invoice.totalAmount || 0), supplierInvoicePaidAmount(invoice) + paidAmount);
+            const nextPaidAmount = Math.min(toMinor(invoice.totalAmount || 0), toMinor(supplierInvoicePaidAmount(invoice)) + paidMinor) / 100;
             const paymentDate = dateInputString(new Date());
             const historyLine = `${paymentDate} - ${paidAmount} SEK${paymentReference ? ` - ${paymentReference}` : ""}`;
             return {
@@ -4069,7 +4107,7 @@ function App() {
               paidAmount: nextPaidAmount,
               paymentReference,
               paymentHistory: invoice.paymentHistory ? `${invoice.paymentHistory}\n${historyLine}` : historyLine,
-              status: nextPaidAmount >= Number(invoice.totalAmount || 0) ? "paid" : "partial",
+              status: toMinor(nextPaidAmount) >= toMinor(invoice.totalAmount || 0) ? "paid" : "partial",
               paidAt: paymentDate,
               updatedAt: new Date().toISOString()
             };
@@ -4084,7 +4122,7 @@ function App() {
     if (status === "paid") {
       setSupplierPaymentAmounts((current) => ({ ...current, [invoiceId]: "" }));
       setSupplierPaymentReferences((current) => ({ ...current, [invoiceId]: "" }));
-      setSupplierMessage(language === "sv" ? `Betalning pa ${paidAmount} SEK registrerades.` : `Payment of ${paidAmount} SEK registered.`);
+      setSupplierMessage(language === "sv" ? `Betalning pa ${formatKronor(paidAmount, language)} registrerades.` : `Payment of ${formatKronor(paidAmount, language)} registered.`);
     }
   }
 
@@ -4193,7 +4231,7 @@ function App() {
   }
 
   function fixedAssetNetCost(asset) {
-    return Math.max(0, Number(asset.purchaseAmount || 0) - Number(asset.vatAmount || 0));
+    return Math.max(0, addMoney(asset.purchaseAmount || 0, -(asset.vatAmount || 0)));
   }
 
   function fixedAssetUsefulLife(asset) {
@@ -4223,7 +4261,7 @@ function App() {
   }
 
   function fixedAssetBookValue(asset) {
-    return Math.max(0, fixedAssetNetCost(asset) - fixedAssetAccumulatedDepreciation(asset));
+    return Math.max(0, addMoney(fixedAssetNetCost(asset), -fixedAssetAccumulatedDepreciation(asset)));
   }
 
   function fixedAssetStatusLabel(status) {
@@ -4237,8 +4275,10 @@ function App() {
     setFixedAssetMessage("");
     setError("");
 
-    const purchaseAmount = parseWholeSekInput(fixedAssetPurchaseAmount);
-    const vatAmount = parseWholeSekInput(fixedAssetVatAmount);
+    const purchaseMinor = parseOreInput(fixedAssetPurchaseAmount);
+    const vatMinor = parseOreInput(fixedAssetVatAmount);
+    const purchaseAmount = purchaseMinor === null ? null : purchaseMinor / 100;
+    const vatAmount = vatMinor === null ? null : vatMinor / 100;
 
     if (!fixedAssetName.trim()) {
       setFixedAssetMessage(language === "sv" ? "Skriv namn pa tillgangen." : "Enter asset name.");
@@ -4256,7 +4296,7 @@ function App() {
       purchaseDate: fixedAssetPurchaseDate,
       purchaseAmount,
       vatAmount,
-      netCost: Math.max(0, purchaseAmount - vatAmount),
+      netCost: Math.max(0, addMoney(purchaseAmount, -vatAmount)),
       usefulLifeYears: Math.max(1, Number(fixedAssetUsefulLifeYears || 1)),
       assetAccount: fixedAssetAssetAccount || "1220",
       depreciationAccount: fixedAssetDepreciationAccount || "7830",
@@ -4396,12 +4436,14 @@ function App() {
     setOwnerTransactionMessage("");
     setError("");
 
-    const amount = parseWholeSekInput(ownerTransactionAmount);
+    const amountMinor = parseOreInput(ownerTransactionAmount);
 
-    if (amount === null) {
-      setOwnerTransactionMessage(language === "sv" ? "Beloppet maste anges i hela kronor tills ore-stod ar klart." : "Amount must be entered in whole SEK until minor-unit support is complete.");
+    if (amountMinor === null) {
+      setOwnerTransactionMessage(language === "sv" ? "Ange beloppet i kronor med hogst tva decimaler." : "Enter the amount in SEK with at most two decimals.");
       return;
     }
+    // Kronor with at most two decimals taken from exact ore; never rounded.
+    const amount = amountMinor / 100;
 
     if (amount <= 0) {
       setOwnerTransactionMessage(language === "sv" ? "Beloppet maste vara storre an 0." : "Amount must be greater than 0.");
@@ -4861,13 +4903,13 @@ function App() {
     const quantity = Math.max(1, Number(job.quantity || 1));
     const unitPrice = Number(job.unitPrice ?? serviceEffectivePrice(service) ?? 0);
     const vatPercent = Number(job.vatPercent ?? service?.vatPercent ?? 25);
-    const rawNetAmount = unitPrice * quantity;
-    const amountError = !Number.isSafeInteger(rawNetAmount);
-    const netAmount = amountError ? 0 : rawNetAmount;
-    const exactVatAmount = exactWholeKronaVat(netAmount, vatPercent);
+    const rawNetMinor = toMinor(unitPrice) * quantity;
+    const amountError = !Number.isSafeInteger(rawNetMinor);
+    const netAmount = amountError ? 0 : rawNetMinor / 100;
+    const exactVatAmount = oreRoundedVat(netAmount, vatPercent);
     const vatError = amountError || exactVatAmount === null;
     const vatAmount = vatError ? 0 : exactVatAmount;
-    const totalAmount = netAmount + vatAmount;
+    const totalAmount = addMoney(netAmount, vatAmount);
     const laborPercent = Math.min(100, Math.max(0, Number(job.laborPercent ?? 100)));
     const laborAmount = Math.round(totalAmount * (laborPercent / 100));
     const deductionPercent = serviceJobRutRotPercent(job.rutRotType);
@@ -5831,16 +5873,21 @@ function App() {
     event.preventDefault();
     setError("");
 
-    const netAmount = Number(expenseNetAmount);
-    const vatAmount = Number(expenseVatAmount);
-    if (!Number.isSafeInteger(netAmount) || netAmount <= 0
-        || !Number.isSafeInteger(vatAmount) || vatAmount < 0
-        || netAmount + vatAmount > 2147483647) {
+    // Kronor with at most two decimals (ore); a comma is accepted as decimal sign.
+    const oreAmountPattern = /^\d+(\.\d{1,2})?$/;
+    const netText = String(expenseNetAmount).trim().replace(",", ".");
+    const vatText = String(expenseVatAmount || "0").trim().replace(",", ".");
+    const validFormat = oreAmountPattern.test(netText) && oreAmountPattern.test(vatText);
+    const netMinor = validFormat ? toMinor(netText) : 0;
+    const vatMinor = validFormat ? toMinor(vatText) : 0;
+    if (!validFormat || netMinor <= 0 || vatMinor < 0 || netMinor + vatMinor > 214748364700) {
       setError(language === "sv"
-        ? "Kostnaden kunde inte sparas. Denna version kraver hela kronor: belopp over noll, moms minst noll och totalt hogst 2147483647 kr. Belopp med oren stods inte annu."
-        : "Expense not saved. This version requires whole SEK: positive net amount, nonnegative VAT and a total at most 2147483647 SEK. Fractional amounts are not supported yet.");
+        ? "Kostnaden kunde inte sparas. Ange belopp i kronor med hogst tva decimaler: netto over noll, moms minst noll och totalt hogst 2147483647 kr."
+        : "Expense not saved. Enter SEK with at most two decimals: positive net amount, nonnegative VAT and a total at most 2147483647 SEK.");
       return;
     }
+    const netAmount = netMinor / 100;
+    const vatAmount = vatMinor / 100;
 
     if (expenseDateIsLocked) {
       setError(lockedAccountingMessage(expenseDate));
@@ -5897,8 +5944,8 @@ function App() {
     setCardPurchaseMessage("");
     setError("");
 
-    const totalAmount = parseWholeSekInput(cardPurchaseTotalAmount);
-    const vatAmount = parseWholeSekInput(cardPurchaseVatAmount);
+    const totalMinor = parseOreInput(cardPurchaseTotalAmount);
+    const vatMinor = parseOreInput(cardPurchaseVatAmount);
 
     if (!cardPurchaseDate) {
       setCardPurchaseMessage(language === "sv" ? "Valj kopdatum." : "Choose purchase date.");
@@ -5908,8 +5955,10 @@ function App() {
       setCardPurchaseMessage(language === "sv" ? "Skriv butik/leverantor." : "Enter merchant/supplier.");
       return;
     }
-    if (totalAmount === null || vatAmount === null || totalAmount <= 0 || vatAmount < 0 || vatAmount > totalAmount) {
-      setCardPurchaseMessage(language === "sv" ? "Kontrollera totalbelopp och moms." : "Check total amount and VAT.");
+    if (totalMinor === null || vatMinor === null || totalMinor <= 0 || vatMinor < 0 || vatMinor > totalMinor) {
+      setCardPurchaseMessage(language === "sv"
+        ? "Kontrollera totalbelopp och moms (hogst tva decimaler)."
+        : "Check total amount and VAT (at most two decimals).");
       return;
     }
 
@@ -5925,8 +5974,8 @@ function App() {
         cardHolder: cardPurchaseCardHolder,
         cardLast4: cardPurchaseLast4,
         reference: cardPurchaseReference,
-        totalAmount,
-        vatAmount,
+        totalAmount: totalMinor / 100,
+        vatAmount: vatMinor / 100,
         category: cardPurchaseCategory,
         clearingAccount: "2890"
       })
@@ -6383,35 +6432,32 @@ function App() {
     setError("");
     setServiceMessage("");
 
-    const price = Number(servicePrice || 0);
-    const discountPrice = Number(serviceDiscountPrice || 0);
+    const priceMinor = parseOreInput(servicePrice);
+    const discountPriceMinor = parseOreInput(serviceDiscountPrice);
+    const price = priceMinor === null ? null : priceMinor / 100;
+    const discountPrice = discountPriceMinor === null ? null : discountPriceMinor / 100;
 
     if (serviceName.trim().length < 2) {
       setError(language === "sv" ? "Tjanstens namn maste innehalla minst 2 tecken." : "Service name must contain at least 2 characters.");
       return;
     }
 
-    if (price <= 0) {
+    if (priceMinor === null) {
+      setError(language === "sv" ? "Ordinarie pris maste vara ett belopp med hogst tva decimaler." : "Ordinary price must be an amount with at most two decimals.");
+      return;
+    }
+
+    if (priceMinor <= 0) {
       setError(language === "sv" ? "Ordinarie pris maste vara storre an 0." : "Ordinary price must be greater than 0.");
       return;
     }
 
-    if (!Number.isSafeInteger(price)) {
-      setError(language === "sv" ? "Ordinarie pris maste anges i hela kronor." : "Ordinary price must be entered in whole kronor.");
+    if (discountPriceMinor === null) {
+      setError(language === "sv" ? "Rabattpris maste vara ett belopp med hogst tva decimaler och inte negativt." : "Discount price must be a non-negative amount with at most two decimals.");
       return;
     }
 
-    if (discountPrice < 0) {
-      setError(language === "sv" ? "Rabattpris kan inte vara negativt." : "Discount price cannot be negative.");
-      return;
-    }
-
-    if (!Number.isSafeInteger(discountPrice)) {
-      setError(language === "sv" ? "Rabattpris maste anges i hela kronor." : "Discount price must be entered in whole kronor.");
-      return;
-    }
-
-    if (discountPrice > 0 && discountPrice >= price) {
+    if (discountPriceMinor > 0 && discountPriceMinor >= priceMinor) {
       setError(language === "sv" ? "Rabattpriset maste vara lagre an ordinarie pris." : "Discount price must be lower than ordinary price.");
       return;
     }
@@ -6529,7 +6575,10 @@ function App() {
     const paymentDate = paymentOverride.paymentDate || paymentDates[id] || new Date().toISOString().slice(0, 10);
     const invoiceToPay = invoices.find((item) => item.id === id);
     const remainingAmount = invoiceRemainingAmount(invoiceToPay || {});
-    const paidAmount = Number(paymentOverride.paidAmount ?? paymentAmounts[id] ?? remainingAmount);
+    // Amounts are handled in ore: a typed "84,87" becomes 8487 ore and is sent as 84.87 exactly.
+    const paidInput = paymentOverride.paidAmount ?? paymentAmounts[id] ?? remainingAmount;
+    const paidMinor = typeof paidInput === "number" ? toMinor(paidInput) : parseOreInput(paidInput);
+    const paidAmount = paidMinor === null ? null : paidMinor / 100;
     const paymentReference = paymentOverride.paymentReference || paymentReferences[id] || "";
 
     if (status.toLowerCase() === "sent" && invoiceToPay && !invoiceCanBeMarkedSent(invoiceToPay)) {
@@ -6557,12 +6606,12 @@ function App() {
       return;
     }
 
-    if (isPaid && (!Number.isSafeInteger(paidAmount) || paidAmount <= 0)) {
-      setError(language === "sv" ? "Ange ett positivt betalningsbelopp i hela kronor." : "Enter a positive payment amount in whole SEK.");
+    if (isPaid && (paidMinor === null || paidMinor <= 0)) {
+      setError(language === "sv" ? "Ange ett positivt betalningsbelopp med hogst tva decimaler." : "Enter a positive payment amount with at most two decimals.");
       return;
     }
 
-    if (isPaid && paidAmount > remainingAmount) {
+    if (isPaid && paidMinor > toMinor(remainingAmount)) {
       setError(language === "sv" ? "Betalt belopp kan inte vara storre an kvar att betala." : "Paid amount cannot be greater than remaining amount.");
       return;
     }
@@ -6604,7 +6653,9 @@ function App() {
     const id = item?.id;
     const refundableAmount = invoiceRefundableAmount(item || {});
     const refundDate = refundDates[id] || new Date().toISOString().slice(0, 10);
-    const refundAmount = Number(refundAmounts[id] ?? refundableAmount);
+    const refundInput = refundAmounts[id] ?? refundableAmount;
+    const refundMinor = typeof refundInput === "number" ? toMinor(refundInput) : parseOreInput(refundInput);
+    const refundAmount = refundMinor === null ? null : refundMinor / 100;
     const refundReference = refundReferences[id] || "";
 
     if (!id) {
@@ -6626,12 +6677,12 @@ function App() {
       return;
     }
 
-    if (!Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
-      setError(language === "sv" ? "Ange ett positivt aterbetalningsbelopp i hela kronor." : "Enter a positive refund amount in whole SEK.");
+    if (refundMinor === null || refundMinor <= 0) {
+      setError(language === "sv" ? "Ange ett positivt aterbetalningsbelopp med hogst tva decimaler." : "Enter a positive refund amount with at most two decimals.");
       return;
     }
 
-    if (refundAmount > refundableAmount) {
+    if (refundMinor > toMinor(refundableAmount)) {
       setError(language === "sv" ? "Aterbetalningsbelopp kan inte vara storre an kvar att aterbetala." : "Refund amount cannot be greater than refundable amount.");
       return;
     }
@@ -6663,8 +6714,9 @@ function App() {
     setError("");
     setStripePayoutMessage("");
 
-    const grossAmount = Number(stripePayoutGrossAmount);
-    const feeAmount = Number(stripePayoutFeeAmount || 0);
+    // Exact ore from the input; a third decimal is refused, never rounded.
+    const grossMinor = parseOreInput(stripePayoutGrossAmount);
+    const feeMinor = parseOreInput(stripePayoutFeeAmount || "");
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(stripePayoutDate)) {
       setError(language === "sv" ? "Utbetalningsdatum maste vara YYYY-MM-DD." : "Payout date must be YYYY-MM-DD.");
@@ -6676,17 +6728,25 @@ function App() {
       return;
     }
 
-    if (!Number.isFinite(grossAmount) || grossAmount <= 0) {
+    if (grossMinor === null || feeMinor === null) {
+      setError(language === "sv" ? "Ange beloppen i kronor med hogst tva decimaler." : "Enter the amounts in SEK with at most two decimals.");
+      return;
+    }
+    const grossAmount = grossMinor / 100;
+    const feeAmount = feeMinor / 100;
+    const netAmount = (grossMinor - feeMinor) / 100;
+
+    if (grossMinor <= 0) {
       setError(language === "sv" ? "Bruttobelopp fran Stripe maste vara storre an 0." : "Stripe gross amount must be greater than 0.");
       return;
     }
 
-    if (!Number.isFinite(feeAmount) || feeAmount < 0) {
+    if (feeMinor < 0) {
       setError(language === "sv" ? "Stripe-avgift kan inte vara negativ." : "Stripe fee cannot be negative.");
       return;
     }
 
-    if (feeAmount > grossAmount) {
+    if (feeMinor >= grossMinor) {
       setError(language === "sv" ? "Stripe-avgift kan inte vara storre an bruttobeloppet." : "Stripe fee cannot be greater than the gross amount.");
       return;
     }
@@ -6713,8 +6773,8 @@ function App() {
 
     setStripePayoutMessage(
       language === "sv"
-        ? `Stripe-utbetalning bokford: ${grossAmount - feeAmount} SEK till bank och ${feeAmount} SEK avgift.`
-        : `Stripe payout booked: ${grossAmount - feeAmount} SEK to bank and ${feeAmount} SEK fee.`
+        ? `Stripe-utbetalning bokford: ${formatKronor(netAmount)} till bank och ${formatKronor(feeAmount)} avgift.`
+        : `Stripe payout booked: ${formatKronor(netAmount)} to bank and ${formatKronor(feeAmount)} fee.`
     );
     setStripePayoutGrossAmount("");
     setStripePayoutFeeAmount("");
@@ -6729,7 +6789,9 @@ function App() {
     setError("");
     setStripeWebsiteSaleMessage("");
 
-    const totalAmount = Number(stripeWebsiteSaleAmount);
+    // Exact ore from the input; the backend splits net and VAT once, in ore.
+    const totalMinor = parseOreInput(stripeWebsiteSaleAmount);
+    const totalAmount = totalMinor === null ? NaN : totalMinor / 100;
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(stripeWebsiteSaleDate)) {
       setError(language === "sv" ? "Forsaljningsdatum maste vara YYYY-MM-DD." : "Sale date must be YYYY-MM-DD.");
@@ -6741,7 +6803,12 @@ function App() {
       return;
     }
 
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    if (totalMinor === null) {
+      setError(language === "sv" ? "Ange beloppet i kronor med hogst tva decimaler." : "Enter the amount in SEK with at most two decimals.");
+      return;
+    }
+
+    if (totalMinor <= 0) {
       setError(language === "sv" ? "Stripe-forsaljning maste vara storre an 0." : "Stripe sale amount must be greater than 0.");
       return;
     }
@@ -6755,14 +6822,6 @@ function App() {
     }
     if (reference.length > 240 || reference.includes("\n") || reference.includes("\r")) {
       setError(language === "sv" ? "Stripe-referensen ar ogiltig." : "The Stripe reference is invalid.");
-      return;
-    }
-
-    const vatSplit = exactWholeKronaTaxInclusiveSplit(totalAmount, Number(stripeWebsiteSaleVatPercent));
-    if (vatSplit.vatError) {
-      setError(language === "sv"
-        ? "Stripe-forsaljningen kan inte delas exakt i netto och moms i hela kronor. Kontrollera totalbeloppet."
-        : "The Stripe sale cannot be split into exact whole-krona net and VAT amounts. Check the total.");
       return;
     }
 
@@ -6971,7 +7030,7 @@ function App() {
 
   function bankImportExpenseAmounts(row, category = bankImportExpenseCategory(row), vatRate = bankImportExpenseVatRate(row, category)) {
     const total = Math.abs(row.amount || 0);
-    return exactWholeKronaTaxInclusiveSplit(total, vatRate);
+    return exactOreTaxInclusiveSplit(total, vatRate);
   }
 
   function normalizeBankImportMatchText(value) {
@@ -6995,7 +7054,7 @@ function App() {
     return expenses.find((expense) => {
       const expenseText = normalizeBankImportMatchText(expense.description);
       const sameDate = (expense.expenseDate || "") === rowDate;
-      const sameAmount = (expense.totalAmount || 0) === rowAmount;
+      const sameAmount = toMinor(expense.totalAmount) === toMinor(rowAmount);
       const similarText = rowText && expenseText && (rowText.includes(expenseText) || expenseText.includes(rowText));
 
       return sameDate && sameAmount && similarText;
@@ -7209,8 +7268,8 @@ function App() {
 
     if (amounts.vatError) {
       setBankImportMessage(language === "sv"
-        ? "Bankradens totalbelopp kan inte delas exakt i netto och moms i hela kronor. Kontrollera kvittot manuellt."
-        : "The bank row total cannot be split into exact whole-krona net and VAT amounts. Review the receipt manually.");
+        ? "Bankradens totalbelopp kan inte delas exakt i netto och moms pa oret. Kontrollera kvittot och bokfor kostnaden manuellt."
+        : "The bank row total cannot be split into net and VAT exact to the ore. Review the receipt and book the expense manually.");
       return;
     }
 
@@ -7366,9 +7425,9 @@ function App() {
       `${t.description}: ${expense.description || "-"}`,
       `${t.category}: ${expenseCategoryLabel(expense.category)}`,
       `${language === "sv" ? "Betalat fran" : "Paid from"}: ${paymentSourceLabel(expense.paidFrom, language)}`,
-      `${t.net}: ${expense.netAmount || 0} SEK`,
-      `${t.vat}: ${expense.vatAmount || 0} SEK`,
-      `${t.total}: ${expense.totalAmount || 0} SEK`,
+      `${t.net}: ${formatKronor(expense.netAmount || 0, language)}`,
+      `${t.vat}: ${formatKronor(expense.vatAmount || 0, language)}`,
+      `${t.total}: ${formatKronor(expense.totalAmount || 0, language)}`,
       `${t.receipt}: ${expenseHasReceipt(expense) ? (expense.receiptFileName || (language === "sv" ? "Sparat" : "Saved")) : (language === "sv" ? "Saknas" : "Missing")}`,
       `${language === "sv" ? "Underlagskod SHA-256" : "Evidence SHA-256"}: ${expense.receiptSha256 || "-"}`,
       `${language === "sv" ? "Uppladdat" : "Uploaded"}: ${expense.receiptUploadedAt ? formatDateTime(expense.receiptUploadedAt) : "-"}`
@@ -7645,7 +7704,7 @@ function App() {
         "",
         account.accountNumber,
         account.accountName,
-        account.debit - account.credit,
+        addMoney(account.debit, -account.credit),
         account.debit,
         account.credit,
         ""
@@ -8228,12 +8287,12 @@ function App() {
 
   async function downloadProfitAndLossCsv() {
     setError("");
-    await downloadCsv(`/profit-and-loss/export${selectedReportQuery(true)}`, "profit-and-loss.csv", "Could not export profit and loss report.");
+    await downloadCsv(`/v2/profit-and-loss/export${selectedReportQuery(true)}`, "resultatrapport-ore.csv", "Could not export profit and loss report.");
   }
 
   async function downloadBalanceReportCsv() {
     setError("");
-    await downloadCsv(`/balance-report/export${selectedReportQuery(false)}`, "balance-report.csv", "Could not export balance report.");
+    await downloadCsv(`/v2/balance-report/export${selectedReportQuery(false)}`, "balansrapport-ore.csv", "Could not export balance report.");
   }
 
   async function downloadTrialBalanceCsv() {
@@ -8562,7 +8621,8 @@ function App() {
 
   function addPeriodizationItem(event) {
     event.preventDefault();
-    const amount = parseWholeSekInput(periodizationAmount);
+    const periodizationMinor = parseOreInput(periodizationAmount);
+    const amount = periodizationMinor === null ? null : periodizationMinor / 100;
 
     if (!periodizationDescription.trim()) {
       setPeriodizationMessage(language === "sv" ? "Skriv en beskrivning for justeringen." : "Enter a description for the adjustment.");
@@ -8570,7 +8630,7 @@ function App() {
     }
 
     if (amount === null) {
-      setPeriodizationMessage(language === "sv" ? "Beloppet maste anges i hela kronor tills ore-stod ar klart." : "Amount must be entered in whole SEK until minor-unit support is complete.");
+      setPeriodizationMessage(language === "sv" ? "Ange beloppet i kronor med hogst tva decimaler." : "Enter the amount in SEK with at most two decimals.");
       return;
     }
 
@@ -9367,7 +9427,7 @@ function App() {
     <section class="summary">
       <div><span>${language === "sv" ? "Resultat" : "Result"}</span><strong>${annualCloseResult} SEK</strong></div>
       <div><span>${language === "sv" ? "Moms" : "VAT"}</span><strong>${annualCloseVatToPay} SEK</strong></div>
-      <div><span>${language === "sv" ? "Leverantorsskulder" : "Payables"}</span><strong>${annualClosePayables} SEK</strong></div>
+      <div><span>${language === "sv" ? "Leverantorsskulder" : "Payables"}</span><strong>${formatKronor(annualClosePayables, language)}</strong></div>
       <div><span>${language === "sv" ? "Datahalsa" : "Data quality"}</span><strong>${dataQualityScore}%</strong></div>
       <div><span>${language === "sv" ? "Arkiv" : "Archive"}</span><strong>${legalArchiveReadyCount}/${legalArchiveItems.length}</strong></div>
     </section>
@@ -14463,23 +14523,23 @@ function App() {
   const bankImportExpenseReadyCount = bankImportRows.filter((row) => bankImportWorkflow(row).key === "expenseReady").length;
   const bankImportNeedsReviewCount = bankImportRows.filter((row) => ["expenseReview", "incomingReview"].includes(bankImportWorkflow(row).key)).length;
   const bankImportAlreadyBookedCount = bankImportRows.filter((row) => bankImportWorkflow(row).key === "alreadyBooked").length;
-  const bankImportTotalAmount = bankImportRows.reduce((sum, row) => sum + (row.amount || 0), 0);
-  const bankImportIncomingAmount = bankImportRows.filter((row) => (row.amount || 0) > 0).reduce((sum, row) => sum + (row.amount || 0), 0);
-  const bankImportOutgoingAmount = bankImportRows.filter((row) => (row.amount || 0) < 0).reduce((sum, row) => sum + Math.abs(row.amount || 0), 0);
+  const bankImportTotalAmount = addMoney(...bankImportRows.map((row) => row.amount || 0));
+  const bankImportIncomingAmount = addMoney(...bankImportRows.filter((row) => (row.amount || 0) > 0).map((row) => row.amount));
+  const bankImportOutgoingAmount = addMoney(...bankImportRows.filter((row) => (row.amount || 0) < 0).map((row) => Math.abs(row.amount)));
   const stripeReceivableEntries = journalEntries.filter((entry) => entry.accountNumber === "1580");
   const stripeWebsiteSaleEntries = stripeReceivableEntries.filter((entry) =>
     (entry.debit || 0) > 0 && String(entry.description || "").toLowerCase().includes("stripe website sale")
   );
-  const stripeWebsiteSaleTotal = stripeWebsiteSaleEntries.reduce((sum, entry) => sum + (entry.debit || 0), 0);
-  const stripeReceivableBalance = stripeReceivableEntries.reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0);
-  const stripePayoutGrossTotal = stripePayouts.reduce((sum, payout) => sum + (payout.grossAmount || 0), 0);
-  const stripePayoutFeeTotal = stripePayouts.reduce((sum, payout) => sum + (payout.feeAmount || 0), 0);
-  const stripePayoutNetTotal = stripePayouts.reduce((sum, payout) => sum + (payout.netAmount || 0), 0);
+  const stripeWebsiteSaleTotal = stripeWebsiteSaleEntries.reduce((sum, entry) => addMoney(sum, entry.debit || 0), 0);
+  const stripeReceivableBalance = stripeReceivableEntries.reduce((sum, entry) => addMoney(sum, entry.debit || 0, -(entry.credit || 0)), 0);
+  const stripePayoutGrossTotal = stripePayouts.reduce((sum, payout) => addMoney(sum, payout.grossAmount || 0), 0);
+  const stripePayoutFeeTotal = stripePayouts.reduce((sum, payout) => addMoney(sum, payout.feeAmount || 0), 0);
+  const stripePayoutNetTotal = stripePayouts.reduce((sum, payout) => addMoney(sum, payout.netAmount || 0), 0);
   const cardPurchaseOpenRows = cardPurchases.filter((purchase) => purchase.status !== "booked");
   const cardPurchaseBookedRows = cardPurchases.filter((purchase) => purchase.status === "booked");
-  const cardPurchaseOpenTotal = cardPurchaseOpenRows.reduce((sum, purchase) => sum + (purchase.totalAmount || 0), 0);
+  const cardPurchaseOpenTotal = addMoney(...cardPurchaseOpenRows.map((purchase) => purchase.totalAmount || 0));
   const cardClearingEntries = journalEntries.filter((entry) => entry.accountNumber === "2890");
-  const cardClearingBalance = cardClearingEntries.reduce((sum, entry) => sum + (entry.credit || 0) - (entry.debit || 0), 0);
+  const cardClearingBalance = cardClearingEntries.reduce((sum, entry) => addMoney(sum, entry.credit || 0, -(entry.debit || 0)), 0);
   const bankReconciliationBookedRows = bankReconciliationHistory.filter((entry) => entry.status === "booked");
   const bankReconciliationSkippedRows = bankReconciliationHistory.filter((entry) => entry.status === "skipped");
   const bankReconciliationIncomingAmount = bankReconciliationBookedRows
@@ -14488,7 +14548,7 @@ function App() {
   const bankReconciliationOutgoingAmount = bankReconciliationBookedRows
     .filter((entry) => (entry.amount || 0) < 0)
     .reduce((sum, entry) => sum + Math.abs(entry.amount || 0), 0);
-  const bankReconciliationOpenAmount = bankImportRows.reduce((sum, row) => sum + (row.amount || 0), 0);
+  const bankReconciliationOpenAmount = addMoney(...bankImportRows.map((row) => row.amount || 0));
   const filteredBankImportRows = bankImportRows.filter((row) => {
     const match = findBankImportMatch(row);
     const hasMatch = Boolean(match);
@@ -14771,17 +14831,17 @@ function App() {
   });
   const vatPeriodOutputVat = vatPeriodEntries
     .filter((entry) => ["2611", "2621", "2631"].includes(entry.accountNumber))
-    .reduce((sum, entry) => sum + (entry.credit || 0) - (entry.debit || 0), 0);
+    .reduce((sum, entry) => addMoney(sum, entry.credit || 0, -(entry.debit || 0)), 0);
   const vatPeriodInputVat = vatPeriodEntries
     .filter((entry) => entry.accountNumber === "2641")
-    .reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0);
-  const vatPeriodToPay = vatPeriodOutputVat - vatPeriodInputVat;
+    .reduce((sum, entry) => addMoney(sum, entry.debit || 0, -(entry.credit || 0)), 0);
+  const vatPeriodToPay = addMoney(vatPeriodOutputVat, -vatPeriodInputVat);
   const vatPeriodRevenue = vatPeriodEntries
     .filter((entry) => String(entry.accountNumber || "").startsWith("3"))
-    .reduce((sum, entry) => sum + (entry.credit || 0) - (entry.debit || 0), 0);
+    .reduce((sum, entry) => addMoney(sum, entry.credit || 0, -(entry.debit || 0)), 0);
   const vatPeriodExpenses = vatPeriodEntries
     .filter((entry) => ["4", "5", "6", "7"].some((prefix) => String(entry.accountNumber || "").startsWith(prefix)))
-    .reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0);
+    .reduce((sum, entry) => addMoney(sum, entry.debit || 0, -(entry.credit || 0)), 0);
   const vatPeriodVoucherNumbers = new Set(vatPeriodEntries.map((entry) => entry.voucherNumber).filter(Boolean));
   const vatPeriodHasData = vatPeriodEntries.length > 0;
   const vatPeriodStatusText = !vatPeriodHasData
@@ -14842,14 +14902,14 @@ function App() {
   const recentVatFilings = vatFilings.slice(0, 6);
   const revenueNet = invoices.reduce((sum, item) => sum + invoiceNetAmount(item), 0);
   const revenueTotal = invoices.reduce((sum, item) => sum + invoiceTotalAmount(item), 0);
-  const expenseNet = expenses.reduce((sum, item) => sum + (item.netAmount || 0), 0);
-  const expenseTotal = expenses.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
+  const expenseNet = addMoney(...expenses.map((item) => item.netAmount || 0));
+  const expenseTotal = addMoney(...expenses.map((item) => item.totalAmount || 0));
   const profitNet = revenueNet - expenseNet;
   const todayInput = dateInputString(new Date());
   const cashflowEndDate = addDaysInputString(todayInput, cashflowHorizonDays);
   const cashAccountBalanceFromJournal = journalEntries
     .filter((entry) => entry.accountNumber === "1930")
-    .reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0);
+    .reduce((sum, entry) => addMoney(sum, entry.debit || 0, -(entry.credit || 0)), 0);
   const cashAccountBalanceFromReport = balanceReport?.assets?.find((line) => line.accountNumber === "1930")?.amount;
   const cashOpeningBalance = Number.isFinite(cashAccountBalanceFromReport)
     ? cashAccountBalanceFromReport
@@ -15223,8 +15283,8 @@ function App() {
 
     if (normalizedQuestion.includes("leverantorsreskontra") || normalizedQuestion.includes("leverantor skuld") || normalizedQuestion.includes("leverantorsskuld") || normalizedQuestion.includes("inkopsskuld") || normalizedQuestion.includes("leverantorsfaktura") || normalizedQuestion.includes("inkopsfaktura") || normalizedQuestion.includes("att betala") || normalizedQuestion.includes("payable") || normalizedQuestion.includes("supplier invoice") || normalizedQuestion.includes("purchase invoice")) {
       return createAnswer(language === "sv"
-        ? `${answerIntro} Ga till Leverantorsreskontra. Dar ser du inkopsskulder, forfallna leverantorsfakturor, fakturor som saknar referens/OCR och vilka som ar redo att bokforas som kostnad. Just nu finns ${supplierPayablesTotal} SEK att betala, ${payablesOverdueRows.length} forfallna och ${supplierInvoicesToBook.length} redo att bokfora.`
-        : `${answerIntro} Go to Payables center. It shows purchase payables, overdue supplier invoices, invoices missing reference/OCR and which are ready to book as expenses. Current payables are ${supplierPayablesTotal} SEK, with ${payablesOverdueRows.length} overdue and ${supplierInvoicesToBook.length} ready to book.`, "payablesCenter");
+        ? `${answerIntro} Ga till Leverantorsreskontra. Dar ser du inkopsskulder, forfallna leverantorsfakturor, fakturor som saknar referens/OCR och vilka som ar redo att bokforas som kostnad. Just nu finns ${formatKronor(supplierPayablesTotal, language)} att betala, ${payablesOverdueRows.length} forfallna och ${supplierInvoicesToBook.length} redo att bokfora.`
+        : `${answerIntro} Go to Payables center. It shows purchase payables, overdue supplier invoices, invoices missing reference/OCR and which are ready to book as expenses. Current payables are ${formatKronor(supplierPayablesTotal, language)}, with ${payablesOverdueRows.length} overdue and ${supplierInvoicesToBook.length} ready to book.`, "payablesCenter");
     }
 
     if (normalizedQuestion.includes("bokslutscenter") || normalizedQuestion.includes("bokslut") || normalizedQuestion.includes("stanga manad") || normalizedQuestion.includes("stanga period") || normalizedQuestion.includes("manadsstangning") || normalizedQuestion.includes("period redo") || normalizedQuestion.includes("closing center") || normalizedQuestion.includes("month close") || normalizedQuestion.includes("period ready")) {
@@ -15247,8 +15307,8 @@ function App() {
 
     if (normalizedQuestion.includes("leverantor") || normalizedQuestion.includes("leverantör") || normalizedQuestion.includes("supplier") || normalizedQuestion.includes("inkop") || normalizedQuestion.includes("inköp") || normalizedQuestion.includes("purchase")) {
       return createAnswer(language === "sv"
-        ? `${answerIntro} For leverantorer och inkop: ga till Leverantorer, spara leverantoren och registrera leverantorsfakturan med forfallodatum, totalbelopp, moms och kategori. AliBooks bokfor fakturan mot kostnad, 2641 och 2440. Nar fakturan betalas markerar du den som betald, da bokas 2440 mot 1930. Du har ${supplierInvoices.length} leverantorsfakturor, ${openSupplierInvoices.length} obetalda och ${supplierPayablesTotal} SEK att bevaka.`
-        : `${answerIntro} For suppliers and purchases: go to Suppliers, save the supplier and register the supplier invoice with due date, total amount, VAT and category. AliBooks books the invoice against expense, 2641 and 2440. When it is paid, mark it as paid to book 2440 against 1930. You have ${supplierInvoices.length} supplier invoices, ${openSupplierInvoices.length} unpaid and ${supplierPayablesTotal} SEK to monitor.`, "suppliers");
+        ? `${answerIntro} For leverantorer och inkop: ga till Leverantorer, spara leverantoren och registrera leverantorsfakturan med forfallodatum, totalbelopp, moms och kategori. AliBooks bokfor fakturan mot kostnad, 2641 och 2440. Nar fakturan betalas markerar du den som betald, da bokas 2440 mot 1930. Du har ${supplierInvoices.length} leverantorsfakturor, ${openSupplierInvoices.length} obetalda och ${formatKronor(supplierPayablesTotal, language)} att bevaka.`
+        : `${answerIntro} For suppliers and purchases: go to Suppliers, save the supplier and register the supplier invoice with due date, total amount, VAT and category. AliBooks books the invoice against expense, 2641 and 2440. When it is paid, mark it as paid to book 2440 against 1930. You have ${supplierInvoices.length} supplier invoices, ${openSupplierInvoices.length} unpaid and ${formatKronor(supplierPayablesTotal, language)} to monitor.`, "suppliers");
     }
 
     if (normalizedQuestion.includes("anlaggning") || normalizedQuestion.includes("anläggning") || normalizedQuestion.includes("avskriv") || normalizedQuestion.includes("inventarie") || normalizedQuestion.includes("fixed asset") || normalizedQuestion.includes("depreciation")) {
@@ -15271,8 +15331,8 @@ function App() {
 
     if (normalizedQuestion.includes("skattecenter") || normalizedQuestion.includes("skattekonto") || normalizedQuestion.includes("skatteplan") || normalizedQuestion.includes("preliminar skatt") || normalizedQuestion.includes("preliminär skatt") || normalizedQuestion.includes("egenavgift") || normalizedQuestion.includes("arbetsgivardeklaration") || normalizedQuestion.includes("arbetsgivaravgift") || normalizedQuestion.includes("skatt att betala") || normalizedQuestion.includes("tax center") || normalizedQuestion.includes("tax account") || normalizedQuestion.includes("payroll tax")) {
       return createAnswer(language === "sv"
-        ? `${answerIntro} Ga till Skattecenter. Dar samlar AliBooks moms, skattekonto, preliminar skatt/egenavgifter eller bolagsskatt, loneskatt, arbetsgivaravgifter och reservplan i en kontrollvy. Just nu ar score ${taxCenterScore}%, ${taxCenterCriticalCount} kritiska punkter, ${taxCenterWarningCount} varningar, ${vatPeriodToPay} SEK moms for vald period och ${reservePlanTotal} SEK total reserv.`
-        : `${answerIntro} Go to Tax center. AliBooks gathers VAT, tax account, preliminary tax/social fees or corporate tax, payroll tax, employer contributions and reserve planning into one control view. Current score is ${taxCenterScore}%, with ${taxCenterCriticalCount} critical items, ${taxCenterWarningCount} warnings, ${vatPeriodToPay} SEK period VAT and ${reservePlanTotal} SEK total reserve.`, "taxCenter");
+        ? `${answerIntro} Ga till Skattecenter. Dar samlar AliBooks moms, skattekonto, preliminar skatt/egenavgifter eller bolagsskatt, loneskatt, arbetsgivaravgifter och reservplan i en kontrollvy. Just nu ar score ${taxCenterScore}%, ${taxCenterCriticalCount} kritiska punkter, ${taxCenterWarningCount} varningar, ${formatKronor(vatPeriodToPay, language)} moms for vald period och ${reservePlanTotal} SEK total reserv.`
+        : `${answerIntro} Go to Tax center. AliBooks gathers VAT, tax account, preliminary tax/social fees or corporate tax, payroll tax, employer contributions and reserve planning into one control view. Current score is ${taxCenterScore}%, with ${taxCenterCriticalCount} critical items, ${taxCenterWarningCount} warnings, ${formatKronor(vatPeriodToPay, language)} period VAT and ${reservePlanTotal} SEK total reserve.`, "taxCenter");
     }
 
     if (normalizedQuestion.includes("fakturanummer") || normalizedQuestion.includes("verifikationsnummer") || normalizedQuestion.includes("verifikatnummer") || normalizedQuestion.includes("nummerkontroll") || normalizedQuestion.includes("nummerserie") || normalizedQuestion.includes("nummer serie") || normalizedQuestion.includes("dubblett") || normalizedQuestion.includes("glapp") || normalizedQuestion.includes("invoice number") || normalizedQuestion.includes("voucher number") || normalizedQuestion.includes("number sequence")) {
@@ -15502,8 +15562,8 @@ function App() {
 
     if (normalizedQuestion.includes("moms") || normalizedQuestion.includes("vat")) {
       return createAnswer(language === "sv"
-        ? `${answerIntro} For moms: ga till Momsrapport. Dar finns total momsrapport och momsavstamning for vald period. I Rapporter finns aven Skatteplanen med preliminara kontrollpunkter for moms, skattekonto, deklaration och arkivering. Vald period visar ${vatPeriodToPay} SEK och skatteplanen har ${taxPlanWarnings} varningar. Kontrollera alltid period och exakta datum hos Skatteverket innan du deklarerar.`
-        : `${answerIntro} For VAT: go to VAT report. There you have the total VAT report and VAT reconciliation for the selected period. Reports also has the Tax plan with preliminary checkpoints for VAT, tax account, declaration and archiving. The selected period shows ${vatPeriodToPay} SEK and the tax plan has ${taxPlanWarnings} warnings. Always verify period and exact dates with the tax authority before filing.`, "vat");
+        ? `${answerIntro} For moms: ga till Momsrapport. Dar finns total momsrapport och momsavstamning for vald period. I Rapporter finns aven Skatteplanen med preliminara kontrollpunkter for moms, skattekonto, deklaration och arkivering. Vald period visar ${formatKronor(vatPeriodToPay, language)} och skatteplanen har ${taxPlanWarnings} varningar. Kontrollera alltid period och exakta datum hos Skatteverket innan du deklarerar.`
+        : `${answerIntro} For VAT: go to VAT report. There you have the total VAT report and VAT reconciliation for the selected period. Reports also has the Tax plan with preliminary checkpoints for VAT, tax account, declaration and archiving. The selected period shows ${formatKronor(vatPeriodToPay, language)} and the tax plan has ${taxPlanWarnings} warnings. Always verify period and exact dates with the tax authority before filing.`, "vat");
     }
 
     if (normalizedQuestion.includes("bank") || normalizedQuestion.includes("csv") || normalizedQuestion.includes("betal") || normalizedQuestion.includes("payment")) {
@@ -16051,13 +16111,13 @@ function App() {
     }
     return true;
   }).sort((first, second) => new Date(second.expenseDate || 0) - new Date(first.expenseDate || 0));
-  const filteredExpenseNet = filteredExpenses.reduce((sum, item) => sum + (item.netAmount || 0), 0);
-  const filteredExpenseTotal = filteredExpenses.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
-  const filteredExpenseVat = filteredExpenses.reduce((sum, item) => sum + (item.vatAmount || 0), 0);
+  const filteredExpenseNet = addMoney(...filteredExpenses.map((item) => item.netAmount || 0));
+  const filteredExpenseTotal = addMoney(...filteredExpenses.map((item) => item.totalAmount || 0));
+  const filteredExpenseVat = addMoney(...filteredExpenses.map((item) => item.vatAmount || 0));
   const filteredExpensesWithReceipt = filteredExpenses.filter((expense) => expenseHasReceipt(expense));
   const filteredExpensesMissingReceipt = filteredExpenses.filter((expense) => !expenseHasReceipt(expense));
-  const filteredReceiptTotal = filteredExpensesWithReceipt.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
-  const filteredMissingReceiptTotal = filteredExpensesMissingReceipt.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
+  const filteredReceiptTotal = addMoney(...filteredExpensesWithReceipt.map((item) => item.totalAmount || 0));
+  const filteredMissingReceiptTotal = addMoney(...filteredExpensesMissingReceipt.map((item) => item.totalAmount || 0));
   const bokioImportReviewCount = bokioImportQueue.filter((row) => row.status === "review").length;
   const bokioImportReadyCount = bokioImportQueue.filter((row) => row.status === "ready").length;
   const bokioImportImportedCount = bokioImportQueue.filter((row) => row.status === "imported").length;
@@ -16077,9 +16137,9 @@ function App() {
     }
 
     groups[key].count += 1;
-    groups[key].net += expense.netAmount || 0;
-    groups[key].vat += expense.vatAmount || 0;
-    groups[key].total += expense.totalAmount || 0;
+    groups[key].net = addMoney(groups[key].net, expense.netAmount || 0);
+    groups[key].vat = addMoney(groups[key].vat, expense.vatAmount || 0);
+    groups[key].total = addMoney(groups[key].total, expense.totalAmount || 0);
 
     return groups;
   }, {})).sort((first, second) => second.total - first.total);
@@ -16403,10 +16463,10 @@ function App() {
   const overdueSupplierInvoices = openSupplierInvoices.filter((invoice) => invoice.dueDate && invoice.dueDate < todayInput);
   const supplierInvoicesToBook = supplierInvoices.filter((invoice) => ["paid", "prepared"].includes(invoice.status));
   const bookedSupplierInvoices = supplierInvoices.filter((invoice) => invoice.status === "booked");
-  const supplierPayablesTotal = openSupplierInvoices.reduce((sum, invoice) => sum + supplierInvoiceRemainingAmount(invoice), 0);
-  const supplierOverdueTotal = overdueSupplierInvoices.reduce((sum, invoice) => sum + supplierInvoiceRemainingAmount(invoice), 0);
-  const supplierVatTotal = supplierInvoices.reduce((sum, invoice) => sum + (invoice.vatAmount || 0), 0);
-  const supplierExpenseTotal = supplierInvoices.reduce((sum, invoice) => sum + (invoice.netAmount || supplierInvoiceNetAmount(invoice)), 0);
+  const supplierPayablesTotal = addMoney(...openSupplierInvoices.map(supplierInvoiceRemainingAmount));
+  const supplierOverdueTotal = addMoney(...overdueSupplierInvoices.map(supplierInvoiceRemainingAmount));
+  const supplierVatTotal = addMoney(...supplierInvoices.map((invoice) => invoice.vatAmount || 0));
+  const supplierExpenseTotal = addMoney(...supplierInvoices.map((invoice) => invoice.netAmount ?? supplierInvoiceNetAmount(invoice)));
   const payablesRows = supplierInvoices
     .filter(supplierInvoiceIsOpenPayable)
     .map((invoice) => {
@@ -16491,7 +16551,7 @@ function App() {
   ].map((bucket) => ({
     ...bucket,
     count: bucket.rows.length,
-    total: bucket.rows.reduce((sum, row) => sum + row.remainingAmount, 0)
+    total: addMoney(...bucket.rows.map((row) => row.remainingAmount))
   }));
   const payablesSupplierRows = suppliers
     .map((supplier) => {
@@ -16503,7 +16563,7 @@ function App() {
         paymentInfo: supplier.paymentInfo || "",
         count: rows.length,
         overdueCount: rows.filter((row) => row.status === "critical").length,
-        total: rows.reduce((sum, row) => sum + row.remainingAmount, 0)
+        total: addMoney(...rows.map((row) => row.remainingAmount))
       };
     })
     .filter((row) => row.total > 0)
@@ -16533,19 +16593,19 @@ function App() {
   const fixedAssetBookValueTotal = fixedAssets.reduce((sum, asset) => sum + fixedAssetBookValue(asset), 0);
   const ownerDepositTotal = ownerTransactions
     .filter((transaction) => transaction.type === "deposit")
-    .reduce((sum, transaction) => sum + (transaction.amount || 0), 0);
+    .reduce((sum, transaction) => addMoney(sum, transaction.amount || 0), 0);
   const ownerWithdrawalTotal = ownerTransactions
     .filter((transaction) => transaction.type === "withdrawal")
-    .reduce((sum, transaction) => sum + (transaction.amount || 0), 0);
+    .reduce((sum, transaction) => addMoney(sum, transaction.amount || 0), 0);
   const ownerTaxPaymentTotal = ownerTransactions
     .filter((transaction) => transaction.type === "taxPayment")
-    .reduce((sum, transaction) => sum + (transaction.amount || 0), 0);
-  const ownerNetContribution = ownerDepositTotal - ownerWithdrawalTotal;
+    .reduce((sum, transaction) => addMoney(sum, transaction.amount || 0), 0);
+  const ownerNetContribution = addMoney(ownerDepositTotal, -ownerWithdrawalTotal);
   const ownerPreparedCount = ownerTransactions.filter((transaction) => transaction.status === "prepared").length;
   const ownerBookedCount = ownerTransactions.filter((transaction) => transaction.status === "booked").length;
   const ownerSafeWithdrawalEstimate = Math.max(0, cashOpeningBalance - Math.max(vatPeriodToPay, 0) - cashflowExpenseReserve);
   const ownerSelectedRule = ownerTransactionAccounts(ownerTransactionType);
-  const ownerDraftAmount = Math.max(0, Math.round(Number(ownerTransactionAmount || 0)));
+  const ownerDraftAmount = Math.max(0, (parseOreInput(ownerTransactionAmount) || 0) / 100);
   const ownerDraftRemainingAfterWithdrawal = ownerTransactionType === "withdrawal"
     ? ownerSafeWithdrawalEstimate - ownerDraftAmount
     : ownerSafeWithdrawalEstimate;
@@ -16587,8 +16647,8 @@ function App() {
     if (!groups[key].expense && entry.expense) {
       groups[key].expense = entry.expense;
     }
-    groups[key].debit += entry.debit || 0;
-    groups[key].credit += entry.credit || 0;
+    groups[key].debit = addMoney(groups[key].debit, entry.debit || 0);
+    groups[key].credit = addMoney(groups[key].credit, entry.credit || 0);
 
     if (new Date(entry.voucherDate || entry.createdAt || 0) > new Date(groups[key].voucherDate || groups[key].createdAt || 0)) {
       groups[key].createdAt = entry.createdAt;
@@ -16647,8 +16707,8 @@ function App() {
         entry.evidenceStatus
       ].some((value) => String(value || "").toLowerCase().includes(query)));
   });
-  const filteredJournalDebit = filteredJournalGroups.reduce((sum, group) => sum + group.debit, 0);
-  const filteredJournalCredit = filteredJournalGroups.reduce((sum, group) => sum + group.credit, 0);
+  const filteredJournalDebit = filteredJournalGroups.reduce((sum, group) => addMoney(sum, group.debit), 0);
+  const filteredJournalCredit = filteredJournalGroups.reduce((sum, group) => addMoney(sum, group.credit), 0);
   const filteredJournalDifference = filteredJournalDebit - filteredJournalCredit;
   const monthlyCloseRange = monthRangeFromKey(monthCloseSelectedMonth);
   const monthlyCloseRow = monthlyReportRows.find((row) => row.monthKey === monthCloseSelectedMonth) || {
@@ -16830,7 +16890,7 @@ function App() {
     const invoiceDate = invoice.invoiceDate || String(invoice.createdAt || "").slice(0, 10);
     return (!invoiceDate || invoiceDate <= annualCloseRange.to) && supplierInvoiceIsOpenPayable(invoice);
   });
-  const annualClosePayables = annualCloseSupplierInvoices.reduce((sum, invoice) => sum + supplierInvoiceRemainingAmount(invoice), 0);
+  const annualClosePayables = addMoney(...annualCloseSupplierInvoices.map(supplierInvoiceRemainingAmount));
   const annualClosePayrollDrafts = payrollDrafts.filter((draft) => String(draft.period || "").startsWith(`${annualCloseYear}-`));
   const annualClosePayrollTotals = annualClosePayrollDrafts.reduce((totals, draft) => {
     const calculation = payrollDraftCalculation(draft);
@@ -16985,15 +17045,15 @@ function App() {
       amount: 0
     };
 
-    current.debit += entry.debit || 0;
-    current.credit += entry.credit || 0;
+    current.debit = addMoney(current.debit, entry.debit || 0);
+    current.credit = addMoney(current.credit, entry.credit || 0);
     rows[accountNumber] = current;
     return rows;
   }, {})).map((row) => ({
     ...row,
     amount: String(row.accountNumber || "").startsWith("3")
-      ? row.credit - row.debit
-      : row.debit - row.credit
+      ? addMoney(row.credit, -row.debit)
+      : addMoney(row.debit, -row.credit)
   })).sort((first, second) => String(first.accountNumber).localeCompare(String(second.accountNumber)));
   const annualDeclarationIncomeAccounts = annualDeclarationAccountRows.filter((row) => String(row.accountNumber).startsWith("3") && row.amount !== 0);
   const annualDeclarationExpenseAccounts = annualDeclarationAccountRows.filter((row) => (
@@ -17002,10 +17062,10 @@ function App() {
   ));
   const annualDeclarationOwnDeposits = annualDeclarationAccountRows
     .filter((row) => row.accountNumber === "2018")
-    .reduce((sum, row) => sum + Math.max(0, row.credit - row.debit), 0);
+    .reduce((sum, row) => addMoney(sum, Math.max(0, addMoney(row.credit, -row.debit))), 0);
   const annualDeclarationOwnWithdrawals = annualDeclarationAccountRows
     .filter((row) => row.accountNumber === "2013")
-    .reduce((sum, row) => sum + Math.max(0, row.debit - row.credit), 0);
+    .reduce((sum, row) => addMoney(sum, Math.max(0, addMoney(row.debit, -row.credit))), 0);
   const annualDeclarationRows = settings?.companyType === "LIMITED_COMPANY"
     ? [
       {
@@ -17264,13 +17324,13 @@ function App() {
     const totals = entriesToUse
       .filter((entry) => String(entry.accountNumber || "") === number)
       .reduce((sum, entry) => ({
-        debit: sum.debit + (entry.debit || 0),
-        credit: sum.credit + (entry.credit || 0)
+        debit: addMoney(sum.debit, entry.debit || 0),
+        credit: addMoney(sum.credit, entry.credit || 0)
       }), { debit: 0, credit: 0 });
 
     return accountReconciliationCreditNaturePrefixes.some((prefix) => number.startsWith(prefix))
-      ? totals.credit - totals.debit
-      : totals.debit - totals.credit;
+      ? addMoney(totals.credit, -totals.debit)
+      : addMoney(totals.debit, -totals.credit);
   };
   const accountReconciliationAnnualAmount = (accountNumber) => accountReconciliationAmount(accountNumber, annualCloseEntries);
   const accountReconciliationClosingAmount = (accountNumber) => accountReconciliationAmount(accountNumber, accountReconciliationClosingEntries);
@@ -17716,8 +17776,8 @@ function App() {
     }
 
     summary[monthKey].voucherCount += 1;
-    summary[monthKey].debit += group.debit || 0;
-    summary[monthKey].credit += group.credit || 0;
+    summary[monthKey].debit = addMoney(summary[monthKey].debit, group.debit || 0);
+    summary[monthKey].credit = addMoney(summary[monthKey].credit, group.credit || 0);
 
     return summary;
   }, {})).sort((first, second) => String(second.monthKey).localeCompare(String(first.monthKey)));
@@ -17734,8 +17794,8 @@ function App() {
         };
       }
 
-      summary[key].debit += entry.debit || 0;
-      summary[key].credit += entry.credit || 0;
+      summary[key].debit = addMoney(summary[key].debit, entry.debit || 0);
+      summary[key].credit = addMoney(summary[key].credit, entry.credit || 0);
     });
 
     return summary;
@@ -17765,7 +17825,7 @@ function App() {
       || journalGroups.find((group) => group.voucherNumber === bookkeepingVoucherSearch)
     : null;
   const activeBookkeepingVoucherDifference = activeBookkeepingVoucher
-    ? activeBookkeepingVoucher.debit - activeBookkeepingVoucher.credit
+    ? addMoney(activeBookkeepingVoucher.debit, -activeBookkeepingVoucher.credit)
     : 0;
   const unbalancedJournalGroups = journalGroups.filter((group) => (group.debit || 0) !== (group.credit || 0));
   const closeChecklistItems = [
@@ -17822,7 +17882,7 @@ function App() {
       status: vatPeriodHasData ? "info" : "warning",
       title: language === "sv" ? "Momsavstamning" : "VAT reconciliation",
       value: vatPeriodHasData
-        ? `${vatPeriodToPay} SEK`
+        ? `${formatKronor(vatPeriodToPay, language)}`
         : (language === "sv" ? "Ingen momsdata i vald period" : "No VAT data in selected period"),
       action: () => setActiveView("vat")
     },
@@ -17923,7 +17983,7 @@ function App() {
       key: "vat",
       status: vatPeriodHasData ? "ok" : "warning",
       title: language === "sv" ? "Momsrapport" : "VAT report",
-      count: `${vatPeriodToPay} SEK`,
+      count: `${formatKronor(vatPeriodToPay, language)}`,
       description: language === "sv"
         ? "Spara momsavstamning for vald period och jamfor med Skatteverket innan deklaration."
         : "Save VAT reconciliation for the selected period and compare with the tax authority before filing.",
@@ -18012,7 +18072,7 @@ function App() {
       title: language === "sv" ? "Momsdeklaration" : "VAT return",
       deadline: taxPlanVatDeadline,
       detail: vatPeriodHasData
-        ? `${language === "sv" ? "Preliminar moms" : "Preliminary VAT"}: ${vatPeriodToPay} SEK`
+        ? `${language === "sv" ? "Preliminar moms" : "Preliminary VAT"}: ${formatKronor(vatPeriodToPay, language)}`
         : (language === "sv" ? "Ingen momsdata i vald period." : "No VAT data in selected period."),
       actionLabel: language === "sv" ? "Oppna moms" : "Open VAT",
       action: () => setActiveView("vat")
@@ -18023,7 +18083,7 @@ function App() {
       title: language === "sv" ? "Planera skattekonto" : "Plan tax account",
       deadline: taxPlanVatDeadline,
       detail: vatPeriodToPay > 0
-        ? `${language === "sv" ? "Planera betalning" : "Plan payment"}: ${vatPeriodToPay} SEK`
+        ? `${language === "sv" ? "Planera betalning" : "Plan payment"}: ${formatKronor(vatPeriodToPay, language)}`
         : (language === "sv" ? "Ingen preliminar moms att betala i vald period." : "No preliminary VAT to pay in selected period."),
       actionLabel: language === "sv" ? "Oppna likviditet" : "Open cashflow",
       action: () => setActiveView("cashflow")
@@ -18644,7 +18704,7 @@ function App() {
       areaLabel: language === "sv" ? "Underlag" : "Receipts",
       title: language === "sv" ? "Kostnad saknar underlag" : "Expense missing receipt",
       detail: expense.description || expenseCategoryLabel(expense.category),
-      reference: `${expense.expenseDate || "-"} - ${expense.totalAmount || 0} SEK`,
+      reference: `${expense.expenseDate || "-"} - ${formatKronor(expense.totalAmount || 0, language)}`,
       action: () => {
         setActiveView("uploaded");
         setExpenseSearch(expense.description || "");
@@ -18656,7 +18716,7 @@ function App() {
       area: "bookkeeping",
       areaLabel: language === "sv" ? "Bokforing" : "Bookkeeping",
       title: language === "sv" ? "Verifikat balanserar inte" : "Voucher is unbalanced",
-      detail: `${language === "sv" ? "Debet" : "Debit"} ${group.debit || 0} / ${language === "sv" ? "Kredit" : "Credit"} ${group.credit || 0}`,
+      detail: `${language === "sv" ? "Debet" : "Debit"} ${formatKronor(group.debit, language)} / ${language === "sv" ? "Kredit" : "Credit"} ${formatKronor(group.credit, language)}`,
       reference: group.voucherNumber,
       action: () => {
         setActiveView("bookkeeping");
@@ -18718,8 +18778,8 @@ function App() {
   const invoiceTotalMismatchIssues = invoices.filter((item) => {
     const storedTotal = Number(item.totalAmount || 0);
     if (!storedTotal) return false;
-    const expectedTotal = invoiceNetAmount(item) + invoiceVatAmount(item);
-    return Math.abs(storedTotal - expectedTotal) > 1;
+    // Ore are exact: net + VAT must equal the stored total to the ore.
+    return toMinor(storedTotal) !== toMinor(invoiceNetAmount(item)) + toMinor(invoiceVatAmount(item));
   });
   const invoiceVatMismatchIssues = invoices.filter((item) => {
     const storedVat = item.vatAmount === null || item.vatAmount === undefined || item.vatAmount === ""
@@ -18729,13 +18789,13 @@ function App() {
     if (expectedVat === null) {
       return invoiceNetAmount(item) !== 0 && Number(item.vatPercent ?? item.product?.vatPercent ?? 25) !== 0;
     }
-    return storedVat === null ? expectedVat !== 0 : storedVat !== expectedVat;
+    return storedVat === null ? expectedVat !== 0 : toMinor(storedVat) !== toMinor(expectedVat);
   });
-  const overpaidInvoiceIssues = invoices.filter((item) => invoicePaidAmount(item) > invoiceTotalAmount(item));
+  const overpaidInvoiceIssues = invoices.filter((item) => toMinor(invoicePaidAmount(item)) > toMinor(invoiceTotalAmount(item)));
   const negativeInvoiceIssues = invoices.filter((item) => invoiceNetAmount(item) < 0 || invoiceVatAmount(item) < 0 || invoiceTotalAmount(item) < 0);
   const expenseTotalMismatchIssues = expenses.filter((expense) => {
-    const expectedTotal = Number(expense.netAmount || 0) + Number(expense.vatAmount || 0);
-    return Math.abs(Number(expense.totalAmount || 0) - expectedTotal) > 1;
+    // Ore are exact: net + VAT must equal the total to the ore.
+    return toMinor(expense.totalAmount || 0) !== toMinor(expense.netAmount || 0) + toMinor(expense.vatAmount || 0);
   });
   const negativeExpenseIssues = expenses.filter((expense) => Number(expense.netAmount || 0) < 0 || Number(expense.vatAmount || 0) < 0 || Number(expense.totalAmount || 0) < 0);
   const payrollNegativeIssues = payrollDrafts.filter((draft) => {
@@ -18746,7 +18806,7 @@ function App() {
     ? ownerTransactions.filter((transaction) => ["withdrawal", "deposit"].includes(transaction.type))
     : [];
   const calculatedReceivablesDifference = customerLedgerOutstandingTotal - totalOutstanding;
-  const calculatedVatReportDifference = (vatReport?.vatToPay ?? vatPeriodToPay) - vatPeriodToPay;
+  const calculatedVatReportDifference = addMoney(vatReport?.vatToPay ?? vatPeriodToPay, -vatPeriodToPay);
   const calculationIssues = [
     ...unbalancedJournalGroups.map((group) => ({
       id: `calc-unbalanced-${group.voucherNumber}`,
@@ -18754,7 +18814,7 @@ function App() {
       area: "bookkeeping",
       areaLabel: language === "sv" ? "Bokforing" : "Bookkeeping",
       title: language === "sv" ? "Verifikat balanserar inte" : "Voucher is unbalanced",
-      detail: `${language === "sv" ? "Debet" : "Debit"} ${group.debit || 0} / ${language === "sv" ? "Kredit" : "Credit"} ${group.credit || 0}`,
+      detail: `${language === "sv" ? "Debet" : "Debit"} ${formatKronor(group.debit, language)} / ${language === "sv" ? "Kredit" : "Credit"} ${formatKronor(group.credit, language)}`,
       reference: group.voucherNumber,
       action: () => {
         setActiveView("bookkeeping");
@@ -18833,7 +18893,7 @@ function App() {
       area: "expenses",
       areaLabel: language === "sv" ? "Kostnader" : "Expenses",
       title: language === "sv" ? "Kostnad total matchar inte netto + moms" : "Expense total does not match net + VAT",
-      detail: `${expense.netAmount || 0} + ${expense.vatAmount || 0} != ${expense.totalAmount || 0} SEK`,
+      detail: `${formatKronor(expense.netAmount || 0, language)} + ${formatKronor(expense.vatAmount || 0, language)} != ${formatKronor(expense.totalAmount || 0, language)}`,
       reference: expense.description || expenseCategoryLabel(expense.category),
       action: () => {
         setActiveView("payments");
@@ -18846,7 +18906,7 @@ function App() {
       area: "expenses",
       areaLabel: language === "sv" ? "Kostnader" : "Expenses",
       title: language === "sv" ? "Kostnad har negativt belopp" : "Expense has a negative amount",
-      detail: `${expense.description || expenseCategoryLabel(expense.category)} - ${expense.totalAmount || 0} SEK`,
+      detail: `${expense.description || expenseCategoryLabel(expense.category)} - ${formatKronor(expense.totalAmount || 0, language)}`,
       reference: expense.expenseDate || "",
       action: () => {
         setActiveView("payments");
@@ -18919,7 +18979,7 @@ function App() {
       area: "vat",
       areaLabel: language === "sv" ? "Moms" : "VAT",
       title: language === "sv" ? "Momsrapport skiljer fran vald period" : "VAT report differs from selected period",
-      detail: `${vatReport.vatToPay || 0} SEK ${language === "sv" ? "mot" : "vs"} ${vatPeriodToPay} SEK`,
+      detail: `${formatKronor(vatReport.vatToPay, language)} ${language === "sv" ? "mot" : "vs"} ${formatKronor(vatPeriodToPay, language)}`,
       reference: `${vatPeriodFrom || "-"} - ${vatPeriodTo || "-"}`,
       action: () => setActiveView("vat")
     }] : []),
@@ -19045,8 +19105,8 @@ function App() {
     };
 
     current.accountName = current.accountName || entry.accountName || "";
-    current.debit += entry.debit || 0;
-    current.credit += entry.credit || 0;
+    current.debit = addMoney(current.debit, entry.debit || 0);
+    current.credit = addMoney(current.credit, entry.credit || 0);
     current.count += 1;
     const entryDate = String(entry.voucherDate || entry.createdAt || "").slice(0, 10);
     if (entryDate > current.latestDate) current.latestDate = entryDate;
@@ -19373,7 +19433,7 @@ function App() {
       title: language === "sv" ? "Leverantorsreskontra" : "Supplier payables",
       detail: annualClosePayables === 0
         ? (language === "sv" ? "Inga oppna leverantorsskulder vid arsslut." : "No open supplier payables at year-end.")
-        : `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${annualClosePayables} SEK ${language === "sv" ? "att stamma av" : "to reconcile"}`,
+        : `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${formatKronor(annualClosePayables, language)} ${language === "sv" ? "att stamma av" : "to reconcile"}`,
       exportLabel: language === "sv" ? "Leverantorsreskontra CSV" : "Supplier payables CSV",
       action: () => setActiveView("payablesCenter")
     },
@@ -19384,7 +19444,7 @@ function App() {
         : "info",
       title: language === "sv" ? "Beviskedja" : "Evidence chain",
       detail: journalIntegrityReport
-        ? `${language === "sv" ? "Differens" : "Difference"} ${journalIntegrityReport.difference || 0} SEK, ${journalIntegrityReport.missingEvidenceCount || 0} ${language === "sv" ? "rader utan tydlig kallkoppling" : "rows without clear source link"}, ${shortIntegrityHash(journalIntegrityReport.periodFingerprint)}`
+        ? `${language === "sv" ? "Differens" : "Difference"} ${formatKronor(journalIntegrityReport.difference, language)}, ${journalIntegrityReport.missingEvidenceCount || 0} ${language === "sv" ? "rader utan tydlig kallkoppling" : "rows without clear source link"}, ${shortIntegrityHash(journalIntegrityReport.periodFingerprint)}`
         : (language === "sv" ? "Ladda bokforingskedjans integritetskontroll." : "Load the journal integrity control."),
       exportLabel: language === "sv" ? "Bokforingskedja CSV" : "Journal integrity CSV",
       action: () => {
@@ -19482,7 +19542,7 @@ function App() {
     annualClosePayables > 0 && {
       key: "payables",
       title: language === "sv" ? "Vilka leverantorsskulder ska stamma mot obetalda fakturor?" : "Which payables should reconcile to unpaid supplier invoices?",
-      detail: `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${annualClosePayables} SEK ${language === "sv" ? "att betala" : "to pay"}.`
+      detail: `${annualCloseSupplierInvoices.length} ${language === "sv" ? "oppna leverantorsfakturor," : "open supplier invoices,"} ${formatKronor(annualClosePayables, language)} ${language === "sv" ? "att betala" : "to pay"}.`
     },
     !backupValidation && {
       key: "backup",
@@ -19843,7 +19903,7 @@ function App() {
       detail: language === "sv"
         ? "Det finns inkop som borde betalas eller markeras som hanterade."
         : "There are purchases that should be paid or marked as handled.",
-      meta: `${supplierOverdueTotal} SEK`,
+      meta: `${formatKronor(supplierOverdueTotal, language)}`,
       actionLabel: language === "sv" ? "Oppna leverantorer" : "Open suppliers",
       action: () => setActiveView("suppliers")
     },
@@ -19869,7 +19929,7 @@ function App() {
       detail: language === "sv"
         ? "Momsrapporten visar belopp att betala for vald period."
         : "The VAT report shows an amount payable for the selected period.",
-      meta: `${vatPeriodToPay} SEK`,
+      meta: `${formatKronor(vatPeriodToPay, language)}`,
       actionLabel: language === "sv" ? "Oppna momsrapport" : "Open VAT report",
       action: () => setActiveView("vat")
     },
@@ -19971,7 +20031,7 @@ function App() {
         : vatPeriodToPay > 0
           ? (language === "sv" ? "Att reservera" : "Reserve")
           : (language === "sv" ? "Lugnt" : "Calm"),
-      amountLabel: `${vatPeriodToPay} SEK`,
+      amountLabel: `${formatKronor(vatPeriodToPay, language)}`,
       detail: `${taxPlanWarnings} ${language === "sv" ? "varningar i skatteplanen" : "tax plan warning(s)"}`,
       recommendation: vatPeriodToPay > 0
         ? (language === "sv" ? "Reservera pengar och kontrollera datum hos Skatteverket." : "Reserve funds and verify dates with the tax authority.")
@@ -20052,7 +20112,7 @@ function App() {
         : supplierPayablesTotal > 0
           ? (language === "sv" ? "Att betala" : "To pay")
           : (language === "sv" ? "Klart" : "Clear"),
-      amountLabel: `${supplierPayablesTotal} SEK`,
+      amountLabel: `${formatKronor(supplierPayablesTotal, language)}`,
       detail: `${openSupplierInvoices.length} ${language === "sv" ? "oppna inkop" : "open purchases"}, ${supplierInvoicesToBook.length} ${language === "sv" ? "redo att bokfora" : "ready to book"}`,
       recommendation: overdueSupplierInvoices.length > 0
         ? (language === "sv" ? "Betala eller stang forfallna leverantorsfakturor." : "Pay or close overdue supplier invoices.")
@@ -20502,7 +20562,10 @@ function App() {
   const maintenanceTestDataResetEnabled = Boolean(systemStatus?.maintenance?.testDataResetEnabled);
   const maintenanceBankResetEnabled = Boolean(systemStatus?.maintenance?.bankReconciliationResetEnabled);
   const maintenanceSafeForProduction = Boolean(systemStatus?.maintenance?.safeForProduction);
-  const minorUnitSupport = systemStatus?.moneyModel?.supportsMinorUnits === true;
+  // Precision is OK for real data only when the code books ore AND the production
+  // cutover evidence (seven clean days, verified restore) is in place.
+  const minorUnitSupport = systemStatus?.moneyModel?.supportsMinorUnits === true
+    && systemStatus?.moneyModel?.productionBookkeepingReady === true;
   const moneyMigration = systemStatus?.moneyModel?.migration || {};
   const moneyMigrationCheckStreak = Number(moneyMigration?.zeroIssueFullCheckStreak || 0);
   const moneyMigrationRequiredChecks = Number(moneyMigration?.requiredZeroIssueFullChecks || 7);
@@ -20518,8 +20581,8 @@ function App() {
       detail: minorUnitSupport
         ? (language === "sv" ? "Systemstatus bekraftar stod for kronor och oren." : "System status confirms support for major and minor currency units.")
         : (language === "sv"
-          ? `Belopp lagras i hela kronor. Kontrollkorningar: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "saknas"}, API: ${moneyMigrationApiAuthoritative ? "oren" : "legacy"}.`
-          : `Amounts are stored as whole kronor. Full checks: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "missing"}, API: ${moneyMigrationApiAuthoritative ? "minor units" : "legacy"}.`),
+          ? `Orestod ar inte verifierat i produktion. Kontrollkorningar: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "saknas"}, API: ${moneyMigrationApiAuthoritative ? "oren" : "legacy"}.`
+          : `Minor-unit support is not verified in production. Full checks: ${moneyMigrationCheckStreak}/${moneyMigrationRequiredChecks}, restore: ${moneyMigrationRestoreVerified ? "OK" : "missing"}, API: ${moneyMigrationApiAuthoritative ? "minor units" : "legacy"}.`),
       recommendation: language === "sv"
         ? "Anvand inte AliBooks som enda system for skarp bokforing forran ore-stod och migrering ar verifierade."
         : "Do not use AliBooks as the sole live bookkeeping system until minor-unit support and migration are verified."
@@ -20817,8 +20880,8 @@ function App() {
       statusLabel: vatPeriodHasData ? "OK" : (language === "sv" ? "Saknar period" : "No period"),
       score: vatPeriodHasData ? (taxPlanWarnings === 0 ? 100 : 80) : 55,
       detail: language === "sv"
-        ? `Moms vald period: ${vatPeriodToPay} SEK. Skatteplan: ${taxPlanWarnings} varningar.`
-        : `VAT selected period: ${vatPeriodToPay} SEK. Tax plan: ${taxPlanWarnings} warnings.`,
+        ? `Moms vald period: ${formatKronor(vatPeriodToPay, language)}. Skatteplan: ${taxPlanWarnings} varningar.`
+        : `VAT selected period: ${formatKronor(vatPeriodToPay, language)}. Tax plan: ${taxPlanWarnings} warnings.`,
       recommendation: language === "sv"
         ? "Kontrollera momsperiod och deklarationsdatum hos Skatteverket innan du betalar eller skickar in."
         : "Verify VAT period and filing dates with the tax authority before paying or filing.",
@@ -21645,7 +21708,7 @@ function App() {
       title: language === "sv" ? "Kronor och oren bevaras" : "Krona and minor units are preserved",
       detail: minorUnitSupport
         ? (language === "sv" ? "Backendens pengamodell bekraftar stod for kronor och oren genom hela bokforingsflodet." : "The backend money model confirms support for kronor and minor units throughout bookkeeping.")
-        : (language === "sv" ? "Orestod ar inte fardigt. Anvand inte AliBooks for riktiga bokforingsposter forran hela migreringen och avstamningen ar verifierad." : "Minor-unit support is not complete. Do not use AliBooks for real bookkeeping entries until the full migration and reconciliation are verified."),
+        : (language === "sv" ? "Koden bokfor exakta oren, men migreringen ar inte verifierad i produktion (sju felfria dygn och en restore-repetition). Anvand inte AliBooks for riktiga bokforingsposter forran det ar klart." : "The code books exact minor units, but the migration is not verified in production (seven clean days and a restore rehearsal). Do not use AliBooks for real bookkeeping entries until that is done."),
       actionLabel: t.security,
       action: () => setActiveView("security")
     },
@@ -21990,7 +22053,7 @@ function App() {
       title: language === "sv" ? "9. Moms och rapporter" : "9. VAT and reports",
       statusLabel: calculationCriticalCount === 0 && vatPeriodHasData ? "OK" : calculationCriticalCount > 0 ? (language === "sv" ? "Stoppar" : "Blocking") : (language === "sv" ? "Kontrollera" : "Check"),
       score: calculationCriticalCount === 0 && vatPeriodHasData ? 100 : calculationCriticalCount > 0 ? 35 : 70,
-      detail: `${calculationCriticalCount} ${language === "sv" ? "kritiska kontroller, moms" : "critical checks, VAT"} ${vatPeriodToPay} SEK`,
+      detail: `${calculationCriticalCount} ${language === "sv" ? "kritiska kontroller, moms" : "critical checks, VAT"} ${formatKronor(vatPeriodToPay, language)}`,
       actionLabel: t.reports,
       action: () => setActiveView("reports")
     },
@@ -22755,7 +22818,7 @@ function App() {
       title: language === "sv" ? "Moms och skatt" : "VAT and tax",
       statusLabel: vatPeriodHasData ? (taxPlanWarnings > 0 ? (language === "sv" ? "Kontrollera" : "Check") : "OK") : (language === "sv" ? "Saknar period" : "No period"),
       priorityLabel: vatPeriodHasData ? (taxPlanWarnings > 0 ? "P2" : "P5") : "P2",
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms, " : "VAT, "}${taxPlanWarnings} ${language === "sv" ? "skattevarningar" : "tax warnings"}`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms, " : "VAT, "}${taxPlanWarnings} ${language === "sv" ? "skattevarningar" : "tax warnings"}`,
       recommendation: language === "sv"
         ? "Stam av moms for perioden och kontrollera exakta datum hos Skatteverket."
         : "Reconcile VAT for the period and verify exact dates with the tax authority.",
@@ -23067,7 +23130,7 @@ function App() {
       title: language === "sv" ? "Momsavstamning" : "VAT reconciliation",
       statusLabel: vatPeriodHasData ? calculatedVatReportDifference === 0 && taxPlanWarnings === 0 ? "OK" : (language === "sv" ? "Kontrollera" : "Check") : (language === "sv" ? "Saknar period" : "No period"),
       priorityLabel: vatPeriodHasData ? calculatedVatReportDifference === 0 && taxPlanWarnings === 0 ? "P5" : "P2" : "P2",
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms," : "VAT,"} ${calculatedVatReportDifference} SEK ${language === "sv" ? "rapportdifferens" : "report difference"}`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms," : "VAT,"} ${formatKronor(calculatedVatReportDifference, language)} ${language === "sv" ? "rapportdifferens" : "report difference"}`,
       recommendation: language === "sv"
         ? "Jamfor momsrapporten mot bokford utgaende/ingaende moms och Skatteverkets period."
         : "Compare the VAT report against booked output/input VAT and the tax authority period.",
@@ -23224,7 +23287,7 @@ function App() {
           : vatPeriodEntries.length > 0
             ? (language === "sv" ? "Underlag finns" : "Basis exists")
             : (language === "sv" ? "Ingen period vald" : "No period selected"),
-      amountLabel: `${vatPeriodToPay} SEK`,
+      amountLabel: `${formatKronor(vatPeriodToPay, language)}`,
       detail: language === "sv"
         ? `Vald momsperiod ${vatPeriodFrom || "-"} - ${vatPeriodTo || "-"}. AliBooks kan skapa momsrapport, kontrollera verifikat och arkivera kvittens.`
         : `Selected VAT period ${vatPeriodFrom || "-"} - ${vatPeriodTo || "-"}. AliBooks can create VAT report, check vouchers and archive receipt.`,
@@ -23850,7 +23913,7 @@ function App() {
   const correctionCenterUnbalancedGroups = [...correctionJournalGroups, ...correctedJournalGroups]
     .filter((group) => Number(group.debit || 0) !== Number(group.credit || 0));
   const correctionCenterAmountTotal = correctionJournalGroups
-    .reduce((sum, group) => sum + Math.max(Number(group.debit || 0), Number(group.credit || 0)), 0);
+    .reduce((sum, group) => addMoney(sum, Math.max(Number(group.debit || 0), Number(group.credit || 0))), 0);
   const correctionCenterRows = [
     ...correctionJournalGroups.map((group) => {
       const voucherDate = group.voucherDate || String(group.createdAt || "").slice(0, 10);
@@ -24438,7 +24501,7 @@ function App() {
       status: vatPeriodHasData ? "good" : "warning",
       priority: vatPeriodHasData ? 5 : 3,
       title: language === "sv" ? "Momsunderlag" : "VAT basis",
-      count: `${vatPeriodToPay} SEK`,
+      count: `${formatKronor(vatPeriodToPay, language)}`,
       detail: vatPeriodHasData
         ? `${language === "sv" ? "Vald period" : "Selected period"} ${archivePeriodLabel}`
         : (language === "sv" ? "Ingen momsdata i vald period." : "No VAT data in selected period."),
@@ -24562,7 +24625,7 @@ function App() {
       count: minorUnitSupport ? "OK" : "STOPP",
       detail: minorUnitSupport
         ? (language === "sv" ? "Kronor och oren bevaras genom hela bokforingsflodet." : "Major and minor units are preserved through the bookkeeping flow.")
-        : (language === "sv" ? "Nuvarande modell bevarar inte oren genom hela bokforingsflodet." : "The current model does not preserve minor units through the full bookkeeping flow."),
+        : (language === "sv" ? "Koden bevarar oren genom hela bokforingsflodet; produktionsbeviset (sju felfria dygn och restore) saknas annu." : "The code preserves minor units through the bookkeeping flow; the production evidence (seven clean days and restore) is still missing."),
       recommendation: language === "sv"
         ? "Anvand endast isolerad testdata tills beloppsmigrering och historisk avstamning ar verifierade."
         : "Use isolated test data only until amount migration and historical reconciliation are verified.",
@@ -24798,7 +24861,7 @@ function App() {
       priority: taxPlanWarnings > 0 || calculatedVatReportDifference !== 0 ? 2 : 5,
       title: language === "sv" ? "Moms och skatt" : "VAT and tax",
       score: taxPlanWarnings > 0 || calculatedVatReportDifference !== 0 ? 75 : 100,
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms, " : "VAT, "}${taxPlanWarnings} ${language === "sv" ? "skattevarningar" : "tax warnings"}`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms, " : "VAT, "}${taxPlanWarnings} ${language === "sv" ? "skattevarningar" : "tax warnings"}`,
       recommendation: language === "sv"
         ? "Kontrollera momsperiod, skattekonto och exakta datum innan betalning eller deklaration."
         : "Verify VAT period, tax account and exact dates before payment or filing.",
@@ -25149,7 +25212,7 @@ function App() {
       title: language === "sv" ? "Leverantorsreskontra" : "Payables",
       status: payablesOverdueRows.length > 0 ? "warning" : "good",
       priority: payablesOverdueRows.length > 0 ? 2 : 5,
-      detail: `${supplierPayablesTotal} SEK ${language === "sv" ? "att betala" : "to pay"}, ${payablesOverdueRows.length} ${language === "sv" ? "forfallna" : "overdue"}`,
+      detail: `${formatKronor(supplierPayablesTotal, language)} ${language === "sv" ? "att betala" : "to pay"}, ${payablesOverdueRows.length} ${language === "sv" ? "forfallna" : "overdue"}`,
       recommendation: payablesOverdueRows.length > 0
         ? (language === "sv" ? "Kontrollera forfallna leverantorsfakturor mot kassan." : "Check overdue supplier invoices against cashflow.")
         : (language === "sv" ? "Betalningsplanen ser stabil ut." : "The payment plan looks stable."),
@@ -25160,7 +25223,7 @@ function App() {
       title: language === "sv" ? "Moms och skattekonto" : "VAT and tax account",
       status: vatPeriodToPay > 0 || taxPlanWarnings > 0 ? "warning" : "good",
       priority: vatPeriodToPay > 0 || taxPlanWarnings > 0 ? 2 : 5,
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms for vald period" : "VAT for selected period"}, ${taxPlanWarnings} ${language === "sv" ? "skattevarningar" : "tax warnings"}`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms for vald period" : "VAT for selected period"}, ${taxPlanWarnings} ${language === "sv" ? "skattevarningar" : "tax warnings"}`,
       recommendation: language === "sv"
         ? "Exportera momsavstamning och kontrollera exakta datum hos Skatteverket."
         : "Export VAT reconciliation and verify exact dates with the tax authority.",
@@ -25622,7 +25685,7 @@ function App() {
       status: taxCenterCriticalCount > 0 ? "critical" : taxCenterWarningCount > 0 ? "warning" : "good",
       priority: taxCenterCriticalCount > 0 ? 1 : taxCenterWarningCount > 0 ? 2 : 5,
       score: taxCenterScore,
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms," : "VAT,"} ${reservePlanTotal} SEK ${language === "sv" ? "reserv" : "reserve"}`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms," : "VAT,"} ${reservePlanTotal} SEK ${language === "sv" ? "reserv" : "reserve"}`,
       recommendation: language === "sv"
         ? "Kontrollera momsperiod, skattekonto, preliminar skatt och reserv innan uttag eller rapport."
         : "Check VAT period, tax account, preliminary tax and reserve before withdrawals or reporting.",
@@ -25789,7 +25852,7 @@ function App() {
       title: language === "sv" ? "Kontrollera moms, skatt och reserv" : "Check VAT, tax and reserve",
       status: taxCenterCriticalCount > 0 ? "critical" : taxCenterWarningCount > 0 ? "warning" : "good",
       score: taxCenterScore,
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms att kontrollera" : "VAT to review"}`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms att kontrollera" : "VAT to review"}`,
       recommendation: language === "sv"
         ? "Sakra momsrapport, skattekonto och reserv innan uttag, lon eller utdelning."
         : "Secure VAT report, tax account and reserve before withdrawals, payroll or dividends.",
@@ -26125,7 +26188,7 @@ function App() {
       priority: taxCenterCriticalCount > 0 ? 1 : taxCenterWarningCount > 0 || vatPeriodToPay > cashOpeningBalance ? 2 : 5,
       score: taxCenterCriticalCount > 0 ? 40 : taxCenterWarningCount > 0 || vatPeriodToPay > cashOpeningBalance ? 78 : 100,
       amount: vatPeriodToPay,
-      detail: `${vatPeriodToPay} SEK ${language === "sv" ? "moms, reserv" : "VAT, reserve"} ${reservePlanTotal} SEK`,
+      detail: `${formatKronor(vatPeriodToPay, language)} ${language === "sv" ? "moms, reserv" : "VAT, reserve"} ${reservePlanTotal} SEK`,
       recommendation: language === "sv"
         ? "Moms och skatt ar inte vinst. Hall reserv innan du tar ut pengar."
         : "VAT and tax are not profit. Keep reserve before withdrawing money.",
@@ -26291,8 +26354,8 @@ function App() {
           sourceLabel: journalEntrySourceLabel(entry, group)
         })))
       .sort((first, second) => String(first.voucherDate || "").localeCompare(String(second.voucherDate || "")));
-    const debit = entries.reduce((sum, entry) => sum + (entry.debit || 0), 0);
-    const credit = entries.reduce((sum, entry) => sum + (entry.credit || 0), 0);
+    const debit = entries.reduce((sum, entry) => addMoney(sum, entry.debit || 0), 0);
+    const credit = entries.reduce((sum, entry) => addMoney(sum, entry.credit || 0), 0);
     const voucherCount = new Set(entries.map((entry) => entry.voucherNumber).filter(Boolean)).size;
     const sourceLabels = Array.from(new Set(entries.map((entry) => entry.sourceLabel).filter(Boolean)));
     const hasExpectedFlow = line.expectedSign === "credit" ? credit > 0 : debit > 0;
@@ -26333,7 +26396,7 @@ function App() {
       })
       .flatMap((group) => group.rows)
       .filter((entry) => entry.accountNumber === bookkeepingAccountSearch)
-      .reduce((sum, entry) => sum + (entry.debit || 0) - (entry.credit || 0), 0)
+      .reduce((sum, entry) => addMoney(sum, entry.debit || 0, -(entry.credit || 0)), 0)
     : 0;
   let activeAccountRunningBalance = activeAccountOpeningBalance;
   const activeAccountLedgerRows = bookkeepingAccountSearch
@@ -26358,7 +26421,7 @@ function App() {
         return String(first.voucherNumber).localeCompare(String(second.voucherNumber));
       })
       .map((row) => {
-        activeAccountRunningBalance += row.debit - row.credit;
+        activeAccountRunningBalance = addMoney(activeAccountRunningBalance, row.debit, -row.credit);
         return { ...row, balance: activeAccountRunningBalance };
       })
     : [];
@@ -26530,7 +26593,7 @@ function App() {
       status: "warning",
       priorityLabel: "P2",
       title: purchase.merchantName || (language === "sv" ? "Kortkop" : "Card purchase"),
-      detail: `${purchase.purchaseDate || "-"} - ${purchase.totalAmount || 0} SEK${purchase.reference ? ` - ${purchase.reference}` : ""}`,
+      detail: `${purchase.purchaseDate || "-"} - ${formatKronor(purchase.totalAmount || 0, language)}${purchase.reference ? ` - ${purchase.reference}` : ""}`,
       actionLabel: language === "sv" ? "Attestera" : "Approve",
       action: () => setActiveView("payments")
     })),
@@ -26551,7 +26614,7 @@ function App() {
       status: "critical",
       priorityLabel: "P1",
       title: row.supplierName || (language === "sv" ? "Leverantorsfaktura" : "Supplier invoice"),
-      detail: `${row.dueDate || "-"} - ${row.remainingAmount || row.totalAmount || 0} SEK${row.reference ? ` - ${row.reference}` : ""}`,
+      detail: `${row.dueDate || "-"} - ${formatKronor(row.remainingAmount || row.totalAmount || 0, language)}${row.reference ? ` - ${row.reference}` : ""}`,
       actionLabel: language === "sv" ? "Betala/kontrollera" : "Pay/review",
       action: () => setActiveView("payablesCenter")
     }))
@@ -26579,7 +26642,7 @@ function App() {
     status: "critical",
     priorityLabel: "P1",
     title: expense.description || expenseCategoryLabel(expense.category),
-    detail: `${expense.expenseDate || expense.date || "-"} - ${expense.totalAmount || 0} SEK`,
+    detail: `${expense.expenseDate || expense.date || "-"} - ${formatKronor(expense.totalAmount || 0, language)}`,
     actionLabel: language === "sv" ? "Ladda upp kvitto" : "Upload receipt",
     action: () => {
       setActiveView("uploaded");
@@ -26964,7 +27027,7 @@ function App() {
           </article>
           <article>
             <span>{language === "sv" ? "Moms att betala" : "VAT to pay"}</span>
-            <strong>{vatReport?.vatToPay || 0} SEK</strong>
+            <strong>{formatMinorAmount(vatReport?.vatToPayMinor ?? 0, language)}</strong>
           </article>
           <article>
             <span>{language === "sv" ? "Obetalda fakturor" : "Unpaid invoices"}</span>
@@ -27631,7 +27694,7 @@ function App() {
               </article>
               <article>
                 <span>{language === "sv" ? "Moms period" : "VAT period"}</span>
-                <strong>{vatPeriodToPay} SEK</strong>
+                <strong>{formatKronor(vatPeriodToPay, language)}</strong>
               </article>
             </div>
 
@@ -28298,15 +28361,15 @@ function App() {
                     </article>
                     <article className={(backendPeriodCloseCheck.payablesTotalOutstanding || 0) === 0 ? "balanced-summary" : "warning-summary"}>
                       <span>{language === "sv" ? "Leverantorsskulder" : "Payables"}</span>
-                      <strong>{backendPeriodCloseCheck.payablesTotalOutstanding || 0} SEK</strong>
+                      <strong>{formatKronor(backendPeriodCloseCheck.payablesTotalOutstanding || 0, language)}</strong>
                     </article>
                     <article className={(backendPeriodCloseCheck.payablesOverdueOutstanding || 0) === 0 ? "balanced-summary" : "unbalanced-summary"}>
                       <span>{language === "sv" ? "Forfallna leverantorsskulder" : "Overdue payables"}</span>
-                      <strong>{backendPeriodCloseCheck.payablesOverdueOutstanding || 0} SEK</strong>
+                      <strong>{formatKronor(backendPeriodCloseCheck.payablesOverdueOutstanding || 0, language)}</strong>
                     </article>
                     <article className={(backendPeriodCloseCheck.payablesDueSoonOutstanding || 0) === 0 ? "balanced-summary" : "warning-summary"}>
                       <span>{language === "sv" ? "Leverantor snart" : "Supplier due soon"}</span>
-                      <strong>{backendPeriodCloseCheck.payablesDueSoonOutstanding || 0} SEK</strong>
+                      <strong>{formatKronor(backendPeriodCloseCheck.payablesDueSoonOutstanding || 0, language)}</strong>
                     </article>
                     <article className={(backendPeriodCloseCheck.lateBookedVoucherCount || 0) === 0 ? "balanced-summary" : "warning-summary"}>
                       <span>{language === "sv" ? "Sen bokforing" : "Late bookkeeping"}</span>
@@ -29428,7 +29491,7 @@ function App() {
               </article>
               <article className={vatPeriodToPay > 0 || taxPlanWarnings > 0 ? "warning" : "good"}>
                 <span>{language === "sv" ? "Moms/skatt" : "VAT/tax"}</span>
-                <strong>{vatPeriodToPay} SEK</strong>
+                <strong>{formatKronor(vatPeriodToPay, language)}</strong>
                 <small>{taxPlanWarnings} {language === "sv" ? "varningar" : "warnings"}</small>
               </article>
               <article className={bankStatementBalanceIsSet && Math.abs(accountReconciliationBankDifference || 0) > 1 ? "critical" : bankImportNeedsReviewCount > 0 ? "warning" : "good"}>
@@ -29697,7 +29760,7 @@ function App() {
             <div className="daily-routine-hero">
               <article className={payablesOverdueRows.length > 0 ? "daily-routine-main-card critical" : supplierPayablesTotal > 0 ? "daily-routine-main-card warning" : "daily-routine-main-card good"}>
                 <span>{language === "sv" ? "Vad ska betalas?" : "What must be paid?"}</span>
-                <strong>{supplierPayablesTotal} SEK</strong>
+                <strong>{formatKronor(supplierPayablesTotal, language)}</strong>
                 <p>
                   {language === "sv"
                     ? `${payablesRows.length} oppna leverantorsfakturor, ${payablesOverdueRows.length} forfallna och ${supplierInvoicesToBook.length} redo att bokfora.`
@@ -29718,7 +29781,7 @@ function App() {
             <div className="daily-routine-kpi-grid">
               <article>
                 <span>{language === "sv" ? "Att betala" : "To pay"}</span>
-                <strong>{supplierPayablesTotal} SEK</strong>
+                <strong>{formatKronor(supplierPayablesTotal, language)}</strong>
               </article>
               <article className={payablesOverdueRows.length === 0 ? "balanced-summary" : "unbalanced-summary"}>
                 <span>{language === "sv" ? "Forfallna" : "Overdue"}</span>
@@ -29734,7 +29797,7 @@ function App() {
               </article>
               <article>
                 <span>{language === "sv" ? "Ingaende moms" : "Input VAT"}</span>
-                <strong>{supplierVatTotal} SEK</strong>
+                <strong>{formatKronor(supplierVatTotal, language)}</strong>
               </article>
               <article className={supplierInvoicesToBook.length === 0 ? "balanced-summary" : "warning-summary"}>
                 <span>{language === "sv" ? "Redo att bokfora" : "Ready to book"}</span>
@@ -29771,7 +29834,7 @@ function App() {
                         </span>
                         <span className="daily-routine-status">{row.statusLabel}</span>
                         <small>
-                          {row.remainingAmount} SEK {language === "sv" ? "kvar" : "remaining"} - {language === "sv" ? "Forfall" : "Due"} {row.dueDate || "-"}
+                          {formatKronor(row.remainingAmount, language)} {language === "sv" ? "kvar" : "remaining"} - {language === "sv" ? "Forfall" : "Due"} {row.dueDate || "-"}
                         </small>
                       </button>
                       <div className="payables-row-actions">
@@ -29793,7 +29856,7 @@ function App() {
                     {payablesNextRows.map((row) => (
                       <button type="button" key={`payable-next-${row.id}`} onClick={row.action}>
                         <strong>{row.supplierName}: {row.statusLabel}</strong>
-                        <span>{row.remainingAmount} SEK {language === "sv" ? "kvar" : "remaining"} - {row.recommendation}</span>
+                        <span>{formatKronor(row.remainingAmount, language)} {language === "sv" ? "kvar" : "remaining"} - {row.recommendation}</span>
                       </button>
                     ))}
                   </div>
@@ -29926,7 +29989,7 @@ function App() {
               </article>
               <article>
                 <span>{language === "sv" ? "Moms period" : "Period VAT"}</span>
-                <strong>{vatPeriodToPay} SEK</strong>
+                <strong>{formatKronor(vatPeriodToPay, language)}</strong>
               </article>
             </div>
 
@@ -30180,7 +30243,7 @@ function App() {
                       <strong>{row.fingerprint}</strong>
                       <small>{language === "sv" ? "Foregaende" : "Previous"}: {row.previousHash || "-"}</small>
                     </span>
-                    <span>{row.debit} / {row.credit} SEK</span>
+                    <span>{row.debit} / {formatKronor(row.credit, language)}</span>
                     <span className="status">{row.statusLabel}</span>
                     <small>{row.issueText || (language === "sv" ? "Kedjan balanserar for detta verifikat." : "Chain is balanced for this voucher.")}</small>
                   </button>
@@ -30375,7 +30438,7 @@ function App() {
             <div className="tax-center-signal-grid">
               <article className={vatPeriodToPay > 0 ? "warning" : "good"}>
                 <span>{language === "sv" ? "Moms period" : "Period VAT"}</span>
-                <strong>{vatPeriodToPay} SEK</strong>
+                <strong>{formatKronor(vatPeriodToPay, language)}</strong>
                 <small>{vatPeriodFrom || "-"} - {vatPeriodTo || "-"}</small>
               </article>
               <article className={taxAccountStatementBalanceIsSet && taxAccountReconciliationWarnings === 0 ? "good" : "warning"}>
@@ -31187,15 +31250,15 @@ function App() {
               </article>
               <article className={overdueSupplierInvoices.length > 0 ? "warning-summary" : ""}>
                 <span>{language === "sv" ? "Forfallna" : "Overdue"}</span>
-                <strong>{supplierOverdueTotal} SEK</strong>
+                <strong>{formatKronor(supplierOverdueTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Att betala" : "To pay"}</span>
-                <strong>{supplierPayablesTotal} SEK</strong>
+                <strong>{formatKronor(supplierPayablesTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Ingaende moms" : "Input VAT"}</span>
-                <strong>{supplierVatTotal} SEK</strong>
+                <strong>{formatKronor(supplierVatTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Redo att bokfora" : "Ready to book"}</span>
@@ -31258,11 +31321,11 @@ function App() {
                 </label>
                 <label>
                   {t.total}
-                  <input type="number" value={supplierInvoiceTotalAmount} onChange={(event) => setSupplierInvoiceTotalAmount(event.target.value)} placeholder="1250" />
+                  <input type="number" step="0.01" min="0" value={supplierInvoiceTotalAmount} onChange={(event) => setSupplierInvoiceTotalAmount(event.target.value)} placeholder="1250.00" />
                 </label>
                 <label>
                   {t.vat}
-                  <input type="number" value={supplierInvoiceVatAmount} onChange={(event) => setSupplierInvoiceVatAmount(event.target.value)} placeholder="250" />
+                  <input type="number" step="0.01" min="0" value={supplierInvoiceVatAmount} onChange={(event) => setSupplierInvoiceVatAmount(event.target.value)} placeholder="250.00" />
                 </label>
                 <label>
                   {t.category}
@@ -31361,9 +31424,9 @@ function App() {
                     </div>
                     <div className="supplier-amount-box">
                       <span>{expenseCategoryLabel(invoice.category)}</span>
-                      <strong>{invoice.totalAmount} SEK</strong>
-                      <small>{t.net}: {invoice.netAmount} SEK | {t.vat}: {invoice.vatAmount} SEK</small>
-                      <small>{language === "sv" ? "Betalt" : "Paid"}: {paidAmount} SEK | {language === "sv" ? "Kvar" : "Remaining"}: {remainingAmount} SEK</small>
+                      <strong>{formatKronor(invoice.totalAmount, language)}</strong>
+                      <small>{t.net}: {formatKronor(invoice.netAmount ?? supplierInvoiceNetAmount(invoice), language)} | {t.vat}: {formatKronor(invoice.vatAmount, language)}</small>
+                      <small>{language === "sv" ? "Betalt" : "Paid"}: {formatKronor(paidAmount, language)} | {language === "sv" ? "Kvar" : "Remaining"}: {formatKronor(remainingAmount, language)}</small>
                       {invoice.payments?.length > 0 ? (
                         <small>
                           {language === "sv" ? "Historik" : "History"}: {invoice.payments.map((payment) =>
@@ -31385,7 +31448,8 @@ function App() {
                         <>
                           <input
                             type="number"
-                            min="1"
+                            step="0.01"
+                            min="0.01"
                             max={remainingAmount}
                             value={supplierPaymentAmounts[invoice.id] ?? remainingAmount}
                             onChange={(event) => setSupplierPaymentAmounts((current) => ({ ...current, [invoice.id]: event.target.value }))}
@@ -31474,11 +31538,11 @@ function App() {
                 </label>
                 <label>
                   {language === "sv" ? "Totalbelopp inkl. moms" : "Total incl. VAT"}
-                  <input type="number" value={fixedAssetPurchaseAmount} onChange={(event) => setFixedAssetPurchaseAmount(event.target.value)} placeholder="25000" />
+                  <input type="number" step="0.01" value={fixedAssetPurchaseAmount} onChange={(event) => setFixedAssetPurchaseAmount(event.target.value)} placeholder="25000" />
                 </label>
                 <label>
                   {t.vat}
-                  <input type="number" value={fixedAssetVatAmount} onChange={(event) => setFixedAssetVatAmount(event.target.value)} placeholder="5000" />
+                  <input type="number" step="0.01" value={fixedAssetVatAmount} onChange={(event) => setFixedAssetVatAmount(event.target.value)} placeholder="5000" />
                 </label>
                 <label>
                   {language === "sv" ? "Ekonomisk livslangd" : "Useful life"}
@@ -31639,7 +31703,7 @@ function App() {
                 </label>
                 <label>
                   {t.amount}
-                  <input type="number" min="1" value={ownerTransactionAmount} onChange={(event) => setOwnerTransactionAmount(event.target.value)} placeholder="5000" />
+                  <input type="number" min="0.01" step="0.01" value={ownerTransactionAmount} onChange={(event) => setOwnerTransactionAmount(event.target.value)} placeholder="5000" />
                 </label>
                 <label>
                   {language === "sv" ? "Referens" : "Reference"}
@@ -31710,7 +31774,7 @@ function App() {
                     </div>
                     <div className="owner-equity-amount-box">
                       <span>{language === "sv" ? "Belopp" : "Amount"}</span>
-                      <strong>{transaction.amount} SEK</strong>
+                      <strong>{formatKronor(transaction.amount)}</strong>
                       <small>{t.debit}: {transaction.debitAccount}</small>
                       <small>{t.credit}: {transaction.creditAccount}</small>
                     </div>
@@ -32230,6 +32294,7 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={servicePrice}
                     onChange={(event) => setServicePrice(event.target.value)}
                     placeholder="2469"
@@ -32241,6 +32306,7 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={serviceDiscountPrice}
                     onChange={(event) => setServiceDiscountPrice(event.target.value)}
                     placeholder="2215"
@@ -33346,7 +33412,7 @@ function App() {
               </article>
               <article className={vatPeriodToPay <= cashOpeningBalance ? "balanced-summary" : "warning-summary"}>
                 <span>{language === "sv" ? "Moms att bevaka" : "VAT to watch"}</span>
-                <strong>{vatPeriodToPay} SEK</strong>
+                <strong>{formatKronor(vatPeriodToPay, language)}</strong>
               </article>
             </div>
 
@@ -33591,7 +33657,7 @@ function App() {
                 </article>
                 <article className={annualClosePayables === 0 ? "balanced-summary" : "warning-summary"}>
                   <span>{language === "sv" ? "Leverantorsskulder" : "Payables"}</span>
-                  <strong>{annualClosePayables} SEK</strong>
+                  <strong>{formatKronor(annualClosePayables, language)}</strong>
                 </article>
                 <article>
                   <span>{language === "sv" ? "Verifikat" : "Vouchers"}</span>
@@ -36178,9 +36244,9 @@ function App() {
                                 {language === "sv" ? "Belopp" : "Amount"}
                                 <input
                                   type="number"
-                                  min="1"
+                                  min="0.01"
                                   max={invoiceRefundableAmount(item)}
-                                  step="1"
+                                  step="0.01"
                                   value={refundAmounts[item.id] ?? invoiceRefundableAmount(item)}
                                   onChange={(event) => setRefundAmounts({ ...refundAmounts, [item.id]: event.target.value })}
                                   disabled={!token}
@@ -36246,6 +36312,8 @@ function App() {
                         {language === "sv" ? "Belopp" : "Amount"}
                         <input
                           type="number"
+                          step="0.01"
+                          min="0.01"
                           value={paymentAmounts[item.id] ?? invoiceRemainingAmount(item)}
                           onChange={(event) => setPaymentAmounts({ ...paymentAmounts, [item.id]: event.target.value })}
                           disabled={!token || !invoiceCanReceivePayment(item)}
@@ -36522,6 +36590,7 @@ function App() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={stripeWebsiteSaleAmount}
                     onChange={(event) => setStripeWebsiteSaleAmount(event.target.value)}
                     placeholder="999"
@@ -36579,6 +36648,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={stripePayoutGrossAmount}
                   onChange={(event) => setStripePayoutGrossAmount(event.target.value)}
                   placeholder="1000"
@@ -36589,6 +36659,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={stripePayoutFeeAmount}
                   onChange={(event) => setStripePayoutFeeAmount(event.target.value)}
                   placeholder="29"
@@ -36607,8 +36678,8 @@ function App() {
             <div className="button-row">
               <span className="status">
                 {language === "sv"
-                  ? `Netto till bank: ${Math.max(Number(stripePayoutGrossAmount || 0) - Number(stripePayoutFeeAmount || 0), 0)} SEK`
-                  : `Net to bank: ${Math.max(Number(stripePayoutGrossAmount || 0) - Number(stripePayoutFeeAmount || 0), 0)} SEK`}
+                  ? `Netto till bank: ${formatKronor(Math.max(((parseOreInput(stripePayoutGrossAmount) || 0) - (parseOreInput(stripePayoutFeeAmount) || 0)) / 100, 0))}`
+                  : `Net to bank: ${formatKronor(Math.max(((parseOreInput(stripePayoutGrossAmount) || 0) - (parseOreInput(stripePayoutFeeAmount) || 0)) / 100, 0))}`}
               </span>
               <button type="button" className="primary-small-button" onClick={createStripePayout}>
                 {language === "sv" ? "Bokfor Stripe-utbetalning" : "Book Stripe payout"}
@@ -36630,7 +36701,7 @@ function App() {
                       </div>
                       <div>
                         <span>{language === "sv" ? "Verifikat" : "Voucher"}: {entry.voucherNumber || "-"}</span>
-                        <strong>{language === "sv" ? "Belopp" : "Amount"}: {entry.debit || 0} SEK</strong>
+                        <strong>{language === "sv" ? "Belopp" : "Amount"}: {formatKronor(entry.debit, language)}</strong>
                       </div>
                     </article>
                   ))}
@@ -36683,7 +36754,7 @@ function App() {
               </article>
               <article>
                 <span>{language === "sv" ? "Obokfort kortbelopp" : "Unbooked card amount"}</span>
-                <strong>{cardPurchaseOpenTotal} SEK</strong>
+                <strong>{formatKronor(cardPurchaseOpenTotal, language)}</strong>
               </article>
               <article>
                 <span>{language === "sv" ? "Bokforda kortkop" : "Booked card purchases"}</span>
@@ -36733,7 +36804,8 @@ function App() {
                 {language === "sv" ? "Totalt inkl. moms" : "Total incl. VAT"}
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
+                  step="0.01"
                   value={cardPurchaseTotalAmount}
                   onChange={(event) => setCardPurchaseTotalAmount(event.target.value)}
                   placeholder="125"
@@ -36744,6 +36816,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={cardPurchaseVatAmount}
                   onChange={(event) => setCardPurchaseVatAmount(event.target.value)}
                   placeholder="25"
@@ -36789,8 +36862,8 @@ function App() {
                     </div>
                     <div>
                       <span>{language === "sv" ? "Kort" : "Card"}: {purchase.cardLast4 ? `**** ${purchase.cardLast4}` : "-"}</span>
-                      <span>{language === "sv" ? "Moms" : "VAT"}: {purchase.vatAmount || 0} SEK</span>
-                      <strong>{purchase.totalAmount || 0} SEK</strong>
+                      <span>{language === "sv" ? "Moms" : "VAT"}: {formatKronor(purchase.vatAmount || 0, language)}</span>
+                      <strong>{formatKronor(purchase.totalAmount || 0, language)}</strong>
                     </div>
                     <div className="button-row">
                       <span className={purchase.status === "booked" ? "status" : "warning-text"}>
@@ -36947,7 +37020,7 @@ function App() {
                       key={row.id}
                       onClick={() => restoreSkippedBankImportRow(row)}
                     >
-                      {language === "sv" ? "Aterstall" : "Restore"} {row.date || "-"} {row.amount} SEK
+                      {language === "sv" ? "Aterstall" : "Restore"} {row.date || "-"} {formatKronor(row.amount, language)}
                     </button>
                   ))}
                 </div>
@@ -36986,15 +37059,15 @@ function App() {
                   </article>
                   <article>
                     <span>{language === "sv" ? "Inbetalningar" : "Incoming"}</span>
-                    <strong>{bankImportIncomingAmount} SEK</strong>
+                    <strong>{formatKronor(bankImportIncomingAmount, language)}</strong>
                   </article>
                   <article>
                     <span>{language === "sv" ? "Utbetalningar" : "Outgoing"}</span>
-                    <strong>{bankImportOutgoingAmount} SEK</strong>
+                    <strong>{formatKronor(bankImportOutgoingAmount, language)}</strong>
                   </article>
                   <article>
                     <span>{language === "sv" ? "Netto bankfil" : "Bank file net"}</span>
-                    <strong>{bankImportTotalAmount} SEK</strong>
+                    <strong>{formatKronor(bankImportTotalAmount, language)}</strong>
                   </article>
                 </div>
                 <div className="bank-workflow-grid">
@@ -37106,7 +37179,7 @@ function App() {
                           <span>{workflow.nextAction}</span>
                         </div>
                         <div>
-                          <strong>{row.amount} SEK</strong>
+                          <strong>{formatKronor(row.amount, language)}</strong>
                           {match ? (
                             <>
                               <span>{language === "sv" ? "Matchar" : "Matches"}: {invoiceNumber(match)}</span>
@@ -37200,11 +37273,11 @@ function App() {
                                   {suggestedExpenseAmounts.vatError ? (
                                     <span className="warning-text">
                                       {language === "sv"
-                                        ? "Kontroll krävs: totalbeloppet kan inte delas exakt i hela kronor och moms."
-                                        : "Review required: the total cannot be split into exact whole-krona net and VAT amounts."}
+                                        ? "Kontroll krävs: totalbeloppet kan inte delas exakt i netto och moms på öret."
+                                        : "Review required: the total cannot be split into net and VAT exact to the ore."}
                                     </span>
                                   ) : (
-                                    <span>{language === "sv" ? "Netto/moms" : "Net/VAT"}: {suggestedExpenseAmounts.netAmount} / {suggestedExpenseAmounts.vatAmount} SEK</span>
+                                    <span>{language === "sv" ? "Netto/moms" : "Net/VAT"}: {formatKronor(suggestedExpenseAmounts.netAmount, language)} / {formatKronor(suggestedExpenseAmounts.vatAmount, language)}</span>
                                   )}
                                   {existingExpenseMatch && (
                                     <span className="warning-text">
@@ -37545,9 +37618,9 @@ function App() {
                     <span>{group.count} {language === "sv" ? "kostnad/kostnader" : "expense(s)"}</span>
                   </div>
                   <div>
-                    <span>{t.net}: {group.net} SEK</span>
-                    <span>{t.vat}: {group.vat} SEK</span>
-                    <strong>{t.total}: {group.total} SEK</strong>
+                    <span>{t.net}: {formatKronor(group.net, language)}</span>
+                    <span>{t.vat}: {formatKronor(group.vat, language)}</span>
+                    <strong>{t.total}: {formatKronor(group.total, language)}</strong>
                   </div>
                 </article>
               ))}
@@ -37581,6 +37654,8 @@ function App() {
                 {t.net}
                 <input
                   type="number"
+                  min="0.01"
+                  step="0.01"
                   value={expenseNetAmount}
                   onChange={(event) => setExpenseNetAmount(event.target.value)}
                   placeholder="1000"
@@ -37591,6 +37666,8 @@ function App() {
                 {t.vat}
                 <input
                   type="number"
+                  min="0"
+                  step="0.01"
                   value={expenseVatAmount}
                   onChange={(event) => setExpenseVatAmount(event.target.value)}
                   placeholder="250"
@@ -37659,9 +37736,9 @@ function App() {
                     )}
                   </div>
                   <div>
-                    <span>{t.net}: {expense.netAmount} SEK</span>
-                    <span>{t.vat}: {expense.vatAmount} SEK</span>
-                    <strong>{t.total}: {expense.totalAmount} SEK</strong>
+                    <span>{t.net}: {formatKronor(expense.netAmount || 0, language)}</span>
+                    <span>{t.vat}: {formatKronor(expense.vatAmount || 0, language)}</span>
+                    <strong>{t.total}: {formatKronor(expense.totalAmount || 0, language)}</strong>
                     {expenseHasReceipt(expense) && (
                       <button type="button" className="secondary-button" onClick={() => openExpenseReceipt(expense.id)}>
                         {t.openReceipt}
@@ -38121,8 +38198,8 @@ function App() {
                     <div className="receipt-row" key={expense.id}>
                       <div>
                         <strong>{expense.description}</strong>
-                        <span>{expense.expenseDate} - {expense.totalAmount} SEK</span>
-                        <span>{t.net}: {expense.netAmount || 0} SEK - {t.vat}: {expense.vatAmount || 0} SEK</span>
+                        <span>{expense.expenseDate} - {formatKronor(expense.totalAmount || 0, language)}</span>
+                        <span>{t.net}: {formatKronor(expense.netAmount || 0, language)} - {t.vat}: {formatKronor(expense.vatAmount || 0, language)}</span>
                         <span>{t.category}: {expenseCategoryLabel(expense.category)}</span>
                         <span>{expense.receiptFileName || t.receipt}</span>
                       </div>
@@ -38152,8 +38229,8 @@ function App() {
                     <div className="receipt-row missing" key={expense.id}>
                       <div>
                         <strong>{expense.description}</strong>
-                        <span>{expense.expenseDate} - {expense.totalAmount} SEK</span>
-                        <span>{t.net}: {expense.netAmount || 0} SEK - {t.vat}: {expense.vatAmount || 0} SEK</span>
+                        <span>{expense.expenseDate} - {formatKronor(expense.totalAmount || 0, language)}</span>
+                        <span>{t.net}: {formatKronor(expense.netAmount || 0, language)} - {t.vat}: {formatKronor(expense.vatAmount || 0, language)}</span>
                         <span>{t.category}: {expenseCategoryLabel(expense.category)}</span>
                       </div>
                       <div className="receipt-row-actions">
@@ -38208,15 +38285,15 @@ function App() {
           <div className="vat-report">
             <article>
               <span>{t.outputVat} 2611 + 2621 + 2631</span>
-              <strong>{vatReport?.outputVat || 0} SEK</strong>
+              <strong>{formatMinorAmount(vatReport?.outputVatMinor ?? 0, language)}</strong>
             </article>
             <article>
               <span>{t.inputVat} 2641</span>
-              <strong>{vatReport?.inputVat || 0} SEK</strong>
+              <strong>{formatMinorAmount(vatReport?.inputVatMinor ?? 0, language)}</strong>
             </article>
             <article>
               <span>{t.vatToPay}</span>
-              <strong>{vatReport?.vatToPay || 0} SEK</strong>
+              <strong>{formatMinorAmount(vatReport?.vatToPayMinor ?? 0, language)}</strong>
             </article>
           </div>
 
@@ -38305,23 +38382,23 @@ function App() {
           <div className="expense-summary-grid vat-reconciliation-summary-grid">
             <article>
               <span>{language === "sv" ? "Intakter exkl. moms" : "Revenue excl. VAT"}</span>
-              <strong>{vatPeriodRevenue} SEK</strong>
+              <strong>{formatKronor(vatPeriodRevenue, language)}</strong>
             </article>
             <article>
               <span>{language === "sv" ? "Kostnader exkl. moms" : "Expenses excl. VAT"}</span>
-              <strong>{vatPeriodExpenses} SEK</strong>
+              <strong>{formatKronor(vatPeriodExpenses, language)}</strong>
             </article>
             <article>
               <span>{t.outputVat} 2611 + 2621 + 2631</span>
-              <strong>{vatPeriodOutputVat} SEK</strong>
+              <strong>{formatKronor(vatPeriodOutputVat, language)}</strong>
             </article>
             <article>
               <span>{t.inputVat} 2641</span>
-              <strong>{vatPeriodInputVat} SEK</strong>
+              <strong>{formatKronor(vatPeriodInputVat, language)}</strong>
             </article>
             <article className={vatPeriodToPay >= 0 ? "balanced-summary" : "unbalanced-summary"}>
               <span>{language === "sv" ? "Periodens moms" : "Period VAT"}</span>
-              <strong>{vatPeriodToPay} SEK</strong>
+              <strong>{formatKronor(vatPeriodToPay, language)}</strong>
             </article>
           </div>
 
@@ -38521,7 +38598,7 @@ function App() {
                     <span>{language === "sv" ? "Inget verifikat hittades." : "No voucher found."}</span>
                   ) : vatFilingProofSettlementVouchers.map((voucher) => (
                     <span key={`settlement-${voucher.voucherNumber}`}>
-                      {voucher.voucherNumber} - {formatDateOnly(voucher.voucherDate)} - D {voucher.debit} / K {voucher.credit}
+                      {voucher.voucherNumber} - {formatDateOnly(voucher.voucherDate)} - D {formatKronor(voucher.debit, language)} / K {formatKronor(voucher.credit, language)}
                     </span>
                   ))}
                 </div>
@@ -38531,7 +38608,7 @@ function App() {
                     <span>{language === "sv" ? "Inget verifikat hittades." : "No voucher found."}</span>
                   ) : vatFilingProofPaymentVouchers.map((voucher) => (
                     <span key={`payment-${voucher.voucherNumber}`}>
-                      {voucher.voucherNumber} - {formatDateOnly(voucher.voucherDate)} - D {voucher.debit} / K {voucher.credit}
+                      {voucher.voucherNumber} - {formatDateOnly(voucher.voucherDate)} - D {formatKronor(voucher.debit, language)} / K {formatKronor(voucher.credit, language)}
                     </span>
                   ))}
                 </div>
@@ -38763,7 +38840,7 @@ function App() {
                 </article>
                 <article>
                   <span>{language === "sv" ? "Differens" : "Difference"}</span>
-                  <strong>{journalIntegrityReport.difference || 0} SEK</strong>
+                  <strong>{formatKronor(journalIntegrityReport.difference, language)}</strong>
                 </article>
                 <article>
                   <span>{language === "sv" ? "Underlagsvarningar" : "Evidence warnings"}</span>
@@ -38844,6 +38921,8 @@ function App() {
               {t.amount}
               <input
                 type="number"
+                min="0.01"
+                step="0.01"
                 value={manualAmount}
                 onChange={(event) => setManualAmount(event.target.value)}
                 placeholder="1000"
@@ -38939,8 +39018,8 @@ function App() {
                       </option>
                     ))}
                   </select>
-                  <input type="number" min="0" step="1" value={line.debit} onChange={(event) => updateOpeningBalanceLine(line.id, "debit", event.target.value)} placeholder="0" />
-                  <input type="number" min="0" step="1" value={line.credit} onChange={(event) => updateOpeningBalanceLine(line.id, "credit", event.target.value)} placeholder="0" />
+                  <input type="number" min="0" step="0.01" value={line.debit} onChange={(event) => updateOpeningBalanceLine(line.id, "debit", event.target.value)} placeholder="0" />
+                  <input type="number" min="0" step="0.01" value={line.credit} onChange={(event) => updateOpeningBalanceLine(line.id, "credit", event.target.value)} placeholder="0" />
                   <button type="button" className="secondary-button" onClick={() => removeOpeningBalanceLine(line.id)} disabled={openingBalanceLines.length <= 2}>
                     {language === "sv" ? "Ta bort" : "Remove"}
                   </button>
@@ -39088,11 +39167,11 @@ function App() {
                   </article>
                   <article>
                     <span>{t.debit}</span>
-                    <strong>{activeBookkeepingVoucher.debit} SEK</strong>
+                    <strong>{formatKronor(activeBookkeepingVoucher.debit, language)}</strong>
                   </article>
                   <article>
                     <span>{t.credit}</span>
-                    <strong>{activeBookkeepingVoucher.credit} SEK</strong>
+                    <strong>{formatKronor(activeBookkeepingVoucher.credit, language)}</strong>
                   </article>
                   <article className={activeBookkeepingVoucherDifference === 0 ? "balanced-summary" : "unbalanced-summary"}>
                     <span>{language === "sv" ? "Status" : "Status"}</span>
@@ -39114,8 +39193,8 @@ function App() {
                     <div className="journal-row" key={`voucher-detail-${entry.id}`}>
                       <span>{entry.accountNumber} {entry.accountName}</span>
                       <span>{entry.description}</span>
-                      <span>{entry.debit} SEK</span>
-                      <span>{entry.credit} SEK</span>
+                      <span>{formatKronor(entry.debit, language)}</span>
+                      <span>{formatKronor(entry.credit, language)}</span>
                     </div>
                   ))}
                 </div>
@@ -39175,8 +39254,8 @@ function App() {
                       </button>
                       <span>{row.sourceLabel}</span>
                       <span>{row.description}</span>
-                      <span>{row.debit} SEK</span>
-                      <span>{row.credit} SEK</span>
+                      <span>{formatKronor(row.debit, language)}</span>
+                      <span>{formatKronor(row.credit, language)}</span>
                       <strong>{row.balance} SEK</strong>
                     </div>
                   ))}
@@ -39300,8 +39379,8 @@ function App() {
                         {formatMonthLabel(month.monthKey, language)}
                       </button>
                       <span>{month.voucherCount}</span>
-                      <span>{month.debit} SEK</span>
-                      <span>{month.credit} SEK</span>
+                      <span>{formatKronor(month.debit, language)}</span>
+                      <span>{formatKronor(month.credit, language)}</span>
                       <strong className={difference === 0 ? "balanced-text" : "unbalanced-text"}>{difference} SEK</strong>
                     </div>
                   );
@@ -39329,9 +39408,9 @@ function App() {
                       {account.accountNumber}
                     </button>
                     <span>{account.accountName}</span>
-                    <span>{account.debit} SEK</span>
-                    <span>{account.credit} SEK</span>
-                    <strong>{account.debit - account.credit} SEK</strong>
+                    <span>{formatKronor(account.debit, language)}</span>
+                    <span>{formatKronor(account.credit, language)}</span>
+                    <strong>{formatKronor(addMoney(account.debit, -account.credit), language)}</strong>
                   </div>
                 ))}
               </div>
@@ -39424,8 +39503,8 @@ function App() {
                     </div>
                     <div className="journal-header-actions">
                       <div className="journal-totals">
-                        <span>{t.debit}: {group.debit} SEK</span>
-                        <span>{t.credit}: {group.credit} SEK</span>
+                        <span>{t.debit}: {formatKronor(group.debit, language)}</span>
+                        <span>{t.credit}: {formatKronor(group.credit, language)}</span>
                       </div>
                       <button
                         type="button"
@@ -39470,8 +39549,8 @@ function App() {
                             {language === "sv" ? "Kod" : "Code"}: {journalEntryIntegrityCode(entry, group).slice(0, 12)}
                           </small>
                         </span>
-                        <span>{entry.debit} SEK</span>
-                        <span>{entry.credit} SEK</span>
+                        <span>{formatKronor(entry.debit, language)}</span>
+                        <span>{formatKronor(entry.credit, language)}</span>
                       </div>
                     ))}
                   </div>
@@ -39570,7 +39649,7 @@ function App() {
             </article>
             <article>
               <span>{language === "sv" ? "Moms vald period" : "VAT selected period"}</span>
-              <strong>{vatPeriodToPay} SEK</strong>
+              <strong>{formatKronor(vatPeriodToPay, language)}</strong>
             </article>
             <article>
               <span>{language === "sv" ? "Kundfordringar" : "Receivables"}</span>
@@ -39584,13 +39663,13 @@ function App() {
 
           <div className="expense-summary-grid vat-reconciliation-summary-grid">
             {[25, 12, 6].map((rate) => {
-              const base = vatReport?.[`salesBase${rate}`] || 0;
-              const vat = vatReport?.[`outputVat${rate}`] || 0;
+              const base = formatMinorAmount(vatReport?.[`salesBase${rate}Minor`] ?? 0, language);
+              const vat = formatMinorAmount(vatReport?.[`outputVat${rate}Minor`] ?? 0, language);
               return (
                 <article key={rate}>
                   <span>{language === "sv" ? `Underlag ${rate} %` : `${rate}% tax base`}</span>
-                  <strong>{base} SEK</strong>
-                  <small>{language === "sv" ? `Utgaende moms: ${vat} SEK` : `Output VAT: ${vat} SEK`}</small>
+                  <strong>{base}</strong>
+                  <small>{language === "sv" ? `Utgaende moms: ${vat}` : `Output VAT: ${vat}`}</small>
                 </article>
               );
             })}
@@ -39922,7 +40001,7 @@ function App() {
                 <input
                   type="number"
                   min="0"
-                  step="1"
+                  step="0.01"
                   value={periodizationAmount}
                   onChange={(event) => setPeriodizationAmount(event.target.value)}
                   placeholder="1000"
@@ -41303,11 +41382,11 @@ function App() {
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {profitAndLoss.totalRevenue} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(profitAndLoss.totalRevenueMinor, language)}</footer>
               </article>
 
               <article className="report-card">
@@ -41320,16 +41399,16 @@ function App() {
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {profitAndLoss.totalExpenses} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(profitAndLoss.totalExpensesMinor, language)}</footer>
               </article>
 
               <article className="report-card result-card">
                 <h3>{t.result}</h3>
-                <strong>{profitAndLoss.result} SEK</strong>
+                <strong>{formatMinorAmount(profitAndLoss.resultMinor, language)}</strong>
               </article>
             </div>
           ) : (
@@ -41360,11 +41439,11 @@ function App() {
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {balanceReport.totalAssets} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(balanceReport.totalAssetsMinor, language)}</footer>
               </article>
 
               <article className="report-card">
@@ -41372,21 +41451,21 @@ function App() {
                 {balanceReport.liabilitiesAndEquity.length === 0 ? (
                   <p className="muted-line">{language === "sv" ? "Inga skulder eller eget kapital annu." : "No liabilities or equity yet."}</p>
                 ) : (
-                  balanceReport.liabilitiesAndEquity.map((line) => (
-                    <p key={line.accountNumber}>
+                  balanceReport.liabilitiesAndEquity.map((line, index) => (
+                    <p key={`${line.accountNumber}-${index}`}>
                       <button type="button" className="report-line-button" onClick={() => openAccountTrace(line.accountNumber)}>
                         {line.accountNumber} {line.accountName}
                       </button>
-                      <strong>{line.amount} SEK</strong>
+                      <strong>{formatMinorAmount(line.amountMinor, language)}</strong>
                     </p>
                   ))
                 )}
-                <footer>{t.total}: {balanceReport.totalLiabilitiesAndEquity} SEK</footer>
+                <footer>{t.total}: {formatMinorAmount(balanceReport.totalLiabilitiesAndEquityMinor, language)}</footer>
               </article>
 
               <article className="report-card result-card">
                 <h3>{t.difference}</h3>
-                <strong>{balanceReport.difference} SEK</strong>
+                <strong>{formatMinorAmount(balanceReport.differenceMinor, language)}</strong>
               </article>
             </div>
           ) : (

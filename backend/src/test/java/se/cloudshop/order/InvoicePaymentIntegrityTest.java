@@ -9,7 +9,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 class InvoicePaymentIntegrityTest {
   private InvoicePayment payment() {
-    return new InvoicePayment(null, LocalDate.of(2026, 9, 29), 125, "test");
+    return InvoicePayment.ofMinor(null, LocalDate.of(2026, 9, 29), 12_500L, "test");
   }
 
   @Test

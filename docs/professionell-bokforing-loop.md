@@ -139,3 +139,28 @@ Det ar byggt for att fanga render-krascher som vanliga builden inte alltid ser.
 - Loner, arbetsgivardeklaration, RUT/ROT, bankkoppling och verklig Skatteverket-inlamning bor verifieras extra innan skarp anvandning.
 - Aktiebolag har andra krav an enskild firma, bland annat arsredovisning.
 - Externa AI-verktyg ska inte fa personnummer, adress, telefon eller kundnamn om det inte ar absolut nodvandigt och lagligt hanterat.
+
+## Status 2026-12-05: oren och interna blockerare
+
+- Alla bokforingsfloden tar och lagrar exakta oren (kundfakturor, kredit,
+  betalningar, produkter, kostnader, leverantorsfakturor, kortkop, bank,
+  SIE-import, agartransaktioner, Stripe). Exporter, momsarkiv och
+  periodstangning stoppar inte langre pa oren. Se
+  [oremigreringen](ore-migrering-plan.md).
+- BFL-grunderna finns och testas: lopande verifikationsnummer per serie,
+  rattelse genom motbokning med lank till originalet, oforanderliga verifikat
+  och underlag i databasen, arkivering i sju ar (BFN), systemdokumentation och
+  behandlingshistorik. Se [systemdokumentation](systemdokumentation-bokforing.md).
+- Kvar innan riktiga bokforingsdata (kan inte goras fran utvecklingsmiljon):
+  1. Driftmiljo med MFA for agarkontot: lokal drift pa egen dator
+     ([lokal-drift.md](lokal-drift.md)) eller AWS (se PR med `docs/driftmiljo-aws.md`).
+  2. Sju dygn i foljd med felfria fullkontroller i produktion.
+  3. Restore-repetition mot en farsk produktionskopia (`scripts/drift-backup.sh`
+     gor den vid varje backup i lokal drift).
+  4. Skriftligt besked fran redovisningskonsult: konto 3740 for
+     oresutjamning, avrundning av momsdeklarationens rutor (halva uppat per
+     ruta), fakturamoms avrundad till hela oren en gang per faktura.
+     Se [underlaget till konsulten](underlag-redovisningskonsult.md), som ocksa
+     tar upp momsrapportens omfattning (bara inrikes moms).
+- Manuella verifikat och agartransaktioner med ett konto som inte finns i
+  kontoplanen avvisas med 400 och forbrukar inget verifikationsnummer.

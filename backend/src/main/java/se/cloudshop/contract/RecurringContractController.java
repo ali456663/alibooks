@@ -1,5 +1,6 @@
 package se.cloudshop.contract;
 
+import se.cloudshop.money.RequestMoney;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -85,9 +86,14 @@ public class RecurringContractController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity must be at least 1.");
     }
 
-    long contractAmount = (long) product.getEffectivePrice() * quantity;
-    if (contractAmount < 0 || contractAmount > Integer.MAX_VALUE) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Contract amount exceeds the supported whole-SEK range.");
+    long contractAmountMinor;
+    try {
+      contractAmountMinor = Math.multiplyExact(product.getEffectivePriceMinor(), (long) quantity);
+    } catch (ArithmeticException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Contract amount exceeds the supported range.", exception);
+    }
+    if (contractAmountMinor < 0 || contractAmountMinor > Integer.MAX_VALUE * 100L) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Contract amount exceeds the supported range.");
     }
 
     String interval = normalizeInterval(request.interval());
@@ -102,7 +108,7 @@ public class RecurringContractController {
         interval,
         nextInvoiceDate
     ));
-    auditService.record("contract", "recurring_contract", contract.getId(), "created", contract.getCustomerName(), "Recurring contract created", (int) contractAmount, authorizationHeader);
+    auditService.record("contract", "recurring_contract", contract.getId(), "created", contract.getCustomerName(), "Recurring contract created" + RequestMoney.exactNote(contractAmountMinor), RequestMoney.auditKronor(contractAmountMinor), authorizationHeader);
     return contract;
   }
 
@@ -193,23 +199,10 @@ public class RecurringContractController {
     recurringContractRepository.save(contract);
 
     auditService.record("invoice", "invoice", savedOrder.getId(), "contract_invoice_created", savedOrder.getInvoiceNumber(),
-        "Contract invoice and document snapshot created for contract " + id,
-        wholeKrona(savedOrder.getTotalAmountMinor(), savedOrder.getTotalAmount()), authorizationHeader);
+        "Contract invoice and document snapshot created for contract " + id
+            + RequestMoney.exactNote(savedOrder.totalAmountMinorValue()),
+        RequestMoney.auditKronor(savedOrder.totalAmountMinorValue()), authorizationHeader);
     return savedOrder;
-  }
-
-  private int wholeKrona(Long amountMinor, int legacyAmount) {
-    long valueMinor = amountMinor == null ? Math.multiplyExact((long) legacyAmount, 100L) : amountMinor;
-    if (valueMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Avtalsfakturans auditbelopp innehaller oren och kan inte sparas som hela kronor.");
-    }
-    try {
-      return Math.toIntExact(valueMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Avtalsfakturans auditbelopp ligger utanfor stodet for hela kronor.", exception);
-    }
   }
 
   private String normalizeInterval(String interval) {

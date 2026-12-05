@@ -20,7 +20,7 @@ class ProductServiceTest {
     Product product = new Product("Cloud Keyboard", "A compact keyboard for focused cloud work.", 799);
 
     assertThat(product.getName()).isEqualTo("Cloud Keyboard");
-    assertThat(product.getPrice()).isEqualTo(799);
+    assertThat(product.getPrice()).isEqualByComparingTo("799");
     assertThat(product.getPriceMinor()).isEqualTo(79_900L);
     assertThat(product.getCurrencyCode()).isEqualTo("SEK");
   }
@@ -83,8 +83,8 @@ class ProductServiceTest {
 
     assertThat(saved.getName()).isEqualTo("PT Start");
     assertThat(saved.getDescription()).isEqualTo("Coaching package");
-    assertThat(saved.getPrice()).isEqualTo(1200);
-    assertThat(saved.getDiscountPrice()).isEqualTo(900);
+    assertThat(saved.getPrice()).isEqualByComparingTo("1200");
+    assertThat(saved.getDiscountPrice()).isEqualByComparingTo("900");
     assertThat(saved.getDiscountLabel()).isEqualTo("Intro");
   }
 

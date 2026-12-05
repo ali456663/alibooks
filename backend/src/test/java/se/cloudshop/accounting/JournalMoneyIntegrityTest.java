@@ -3,6 +3,7 @@ package se.cloudshop.accounting;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,7 +48,7 @@ class JournalMoneyIntegrityTest {
     assertThatThrownBy(row::validatePersistedMoney).isInstanceOf(JournalMoneyIntegrityException.class);
     assertThatThrownBy(row::prepareMoneyForInsert).isInstanceOf(JournalMoneyIntegrityException.class);
     assertThat(row.getDebitMinor()).isEqualTo(shadow);
-    assertThat(row.getDebit()).isEqualTo(1250);
+    assertThat(row.getDebit()).isEqualByComparingTo("1250");
   }
 
   @Test
@@ -78,12 +79,17 @@ class JournalMoneyIntegrityTest {
     assertThatThrownBy(row::validatePersistedMoney).isInstanceOf(JournalMoneyIntegrityException.class);
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {-1, 1})
-  void negativeOrTwoSidedRowsAreRejected(int credit) {
-    JournalEntry row = new JournalEntry(null, new Account("1930", "Bank"), "M-1", 100, credit, "Test");
+  @Test
+  void twoSidedRowsAreRejected() {
+    JournalEntry row = new JournalEntry(null, new Account("1930", "Bank"), "M-1", 100, 1, "Test");
     assertThatThrownBy(row::prepareMoneyForInsert).isInstanceOf(JournalMoneyIntegrityException.class);
     assertThatThrownBy(row::validatePersistedMoney).isInstanceOf(JournalMoneyIntegrityException.class);
+  }
+
+  @Test
+  void negativeRowsAreRejectedWhenCreated() {
+    assertThatThrownBy(() -> new JournalEntry(null, new Account("1930", "Bank"), "M-1", 100, -1, "Test"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -94,5 +100,56 @@ class JournalMoneyIntegrityTest {
       row.validatePersistedMoney();
       assertThat(row.getDebitMinorValue()).isEqualTo((long) value * 100L);
     }
+  }
+
+  @Test
+  void oreRowKeepsExactAmountsThroughCallbacksAndHash() {
+    JournalEntry row = JournalEntry.ofMinor(new Account("1930", "Bank"), "M-2", 125_050L, 0L,
+        "Ore", LocalDate.of(2026, 9, 24));
+    String hash = row.getIntegrityHash();
+    row.prepareMoneyForInsert();
+    row.validatePersistedMoney();
+    assertThat(row.getDebit()).isEqualTo(new BigDecimal("1250.50"));
+    assertThat(row.getCredit()).isEqualTo(new BigDecimal("0.00"));
+    assertThat(row.getDebitMinorValue()).isEqualTo(125_050L);
+    assertThat(row.getIntegrityHash()).isEqualTo(hash);
+  }
+
+  @Test
+  void largestOreAmountIsExact() {
+    JournalEntry row = JournalEntry.ofMinor(new Account("1930", "Bank"), "M-3", 0L, Long.MAX_VALUE,
+        "Max", LocalDate.of(2026, 9, 24));
+    row.prepareMoneyForInsert();
+    assertThat(row.getCredit()).isEqualTo(new BigDecimal("92233720368547758.07"));
+    assertThat(row.getCreditMinorValue()).isEqualTo(Long.MAX_VALUE);
+  }
+
+  @Test
+  void wholeKronaConstructorStoresTwoDecimals() {
+    assertThat(entry().getDebit()).isEqualTo(new BigDecimal("1250.00"));
+  }
+
+  @Test
+  void negativeOreAmountIsRejected() {
+    assertThatThrownBy(() -> JournalEntry.ofMinor(new Account("1930", "Bank"), "M-4", -1L, 0L,
+        "Negative", LocalDate.of(2026, 9, 24))).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1250.505", "-0.01"})
+  void kronorThatTheOreShadowCannotHoldAreRejected(String debit) {
+    JournalEntry row = entry();
+    ReflectionTestUtils.setField(row, "debit", new BigDecimal(debit));
+    assertThatThrownBy(row::validatePersistedMoney).isInstanceOf(JournalMoneyIntegrityException.class);
+    assertThatThrownBy(row::prepareMoneyForInsert).isInstanceOf(JournalMoneyIntegrityException.class);
+  }
+
+  @Test
+  void oreOnBothSidesIsRejected() {
+    JournalEntry row = JournalEntry.ofMinor(new Account("1930", "Bank"), "M-5", 1L, 0L,
+        "Both", LocalDate.of(2026, 9, 24));
+    ReflectionTestUtils.setField(row, "credit", new BigDecimal("0.01"));
+    ReflectionTestUtils.setField(row, "creditMinor", 1L);
+    assertThatThrownBy(row::prepareMoneyForInsert).isInstanceOf(JournalMoneyIntegrityException.class);
   }
 }

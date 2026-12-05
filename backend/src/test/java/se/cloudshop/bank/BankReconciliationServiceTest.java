@@ -46,9 +46,9 @@ class BankReconciliationServiceTest {
     assertThat(report.journalEntryCount()).isEqualTo(2);
     assertThat(report.bankRowCount()).isEqualTo(2);
     assertThat(report.bookedBankRowCount()).isEqualTo(2);
-    assertThat(report.ledgerMovement()).isEqualTo(1000);
-    assertThat(report.reconciledMovement()).isEqualTo(1000);
-    assertThat(report.difference()).isZero();
+    assertThat(report.ledgerMovement()).isEqualByComparingTo("1000");
+    assertThat(report.reconciledMovement()).isEqualByComparingTo("1000");
+    assertThat(report.difference()).isEqualByComparingTo("0");
     assertThat(report.criticalIssueCount()).isZero();
     assertThat(report.warningIssueCount()).isZero();
   }
@@ -69,9 +69,9 @@ class BankReconciliationServiceTest {
         LocalDate.of(2026, 7, 31)
     );
 
-    assertThat(report.ledgerMovement()).isEqualTo(1250);
-    assertThat(report.reconciledMovement()).isEqualTo(1000);
-    assertThat(report.difference()).isEqualTo(250);
+    assertThat(report.ledgerMovement()).isEqualByComparingTo("1250");
+    assertThat(report.reconciledMovement()).isEqualByComparingTo("1000");
+    assertThat(report.difference()).isEqualByComparingTo("250");
     assertThat(report.criticalIssueCount()).isEqualTo(3);
     assertThat(report.warningIssueCount()).isEqualTo(1);
     assertThat(report.issues()).extracting(BankReconciliationIssue::issueType)
@@ -104,7 +104,7 @@ class BankReconciliationServiceTest {
     when(journalEntryRepository.findAll()).thenReturn(List.of(entry));
     when(bankReconciliationEntryRepository.findAll()).thenReturn(List.of(bankRow("legacy", LocalDate.now(), "Test", "ref", 50, "booked")));
     var report = bankReconciliationService.createReport(null, null);
-    assertThat(report.difference()).isZero();
+    assertThat(report.difference()).isEqualByComparingTo("0");
     assertThat(report.issues()).extracting(BankReconciliationIssue::issueType).contains("unlinked_bank_row", "unmatched_journal_entry");
   }
 
@@ -133,7 +133,7 @@ class BankReconciliationServiceTest {
     when(row.getJournalEntryId()).thenReturn(1L);
     when(row.getBankRowId()).thenReturn("row");
     when(row.getBankDate()).thenReturn(problem.equals("undated") ? null : date);
-    when(row.getAmount()).thenReturn(50);
+    when(row.getAmountMinorValue()).thenReturn(5_000L);
     when(row.getStatus()).thenReturn(problem.equals("status") ? "skipped" : "booked");
     when(journalEntryRepository.findAll()).thenReturn(problem.equals("missing") ? List.of() : List.of(entry));
     when(bankReconciliationEntryRepository.findAll()).thenReturn(problem.equals("duplicate") ? List.of(row, row) : List.of(row));
@@ -149,7 +149,7 @@ class BankReconciliationServiceTest {
         identified(new JournalEntry(null, bank, "K-1", 0, 50, "Test", LocalDate.now()), 2L)));
     when(bankReconciliationEntryRepository.findAll()).thenReturn(List.of());
     var report = bankReconciliationService.createReport(null, null);
-    assertThat(report.difference()).isZero();
+    assertThat(report.difference()).isEqualByComparingTo("0");
     assertThat(report.criticalIssueCount()).isEqualTo(2);
   }
 

@@ -1,15 +1,27 @@
+// Exact ore of a bank row amount (kronor with at most two decimals), or null.
+export function bankRowMinor(amount) {
+  if (typeof amount !== "number" || !Number.isFinite(amount)) return null;
+  const minor = Math.round(amount * 100);
+  if (!Number.isSafeInteger(minor) || Number(minor) / 100 !== amount) return null;
+  return minor;
+}
+
 export function bankRowPayload(row) {
+  const minor = row ? bankRowMinor(row.amount) : null;
   if (!row || !/^bank-v1-[a-f0-9]{64}-\d+$/.test(row.id || "")
       || !/^\d{4}-\d{2}-\d{2}$/.test(row.date || "")
-      || !Number.isSafeInteger(row.amount) || row.amount === 0 || Math.abs(row.amount) > 2147483647) {
+      || minor === null || minor === 0 || Math.abs(minor) > 214748364700) {
     throw new Error("Ogiltig eller gammal bankrad. Las in CSV-filen igen.");
   }
-  return { bankRowId: row.id, date: row.date, amount: row.amount, description: row.description || "", reference: row.reference || "" };
+  return { bankRowId: row.id, date: row.date, amount: minor / 100, description: row.description || "", reference: row.reference || "" };
 }
 
 export function bankPaymentPayload(row, remainingAmount) {
   const bankRow = bankRowPayload(row);
-  if (bankRow.amount <= 0 || !Number.isSafeInteger(remainingAmount) || bankRow.amount > remainingAmount) {
+  // Customer payments hold ore: the bank amount and the invoice balance are compared in ore.
+  const paidMinor = bankRowMinor(bankRow.amount);
+  const remainingMinor = bankRowMinor(remainingAmount);
+  if (paidMinor === null || paidMinor <= 0 || remainingMinor === null || paidMinor > remainingMinor) {
     throw new Error("Bankbeloppet maste vara positivt och rymmas i fakturans restsaldo. Overskott kraver separat avstamning.");
   }
   return { bankRow, paymentDate: bankRow.date, paidAmount: bankRow.amount,
@@ -29,7 +41,7 @@ export function uniqueBankInvoice(row, invoices, remaining, number) {
   const references = eligible.filter(invoice => [invoice.ocrNumber, number(invoice)]
     .some(containsReference));
   if (references.length) return references.length === 1 ? references[0] : null;
-  const candidates = eligible.filter(invoice => row.amount === remaining(invoice)
+  const candidates = eligible.filter(invoice => bankRowMinor(row.amount) === Math.round(remaining(invoice) * 100)
     && invoice.customerName && text.includes(invoice.customerName.toLowerCase()));
   return candidates.length === 1 ? candidates[0] : null;
 }

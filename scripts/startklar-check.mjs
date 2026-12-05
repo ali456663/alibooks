@@ -81,4 +81,5 @@ if (failures.length > 0) {
 
 console.log("");
 console.log("Startklar lokalt: ja, nar release gate och backend/databas ar grona.");
-console.log("Skarp produktion: vanta tills GitHub sync, Dockerhub, EC2/RDS, backup restore drill, Stripe och SMTP ar externt verifierade.");
+console.log("Skarp produktion i moln: vanta tills GitHub sync, Dockerhub, EC2/RDS, backup restore drill, Stripe och SMTP ar externt verifierade.");
+console.log("Skarp produktion lokalt: se docs/lokal-drift.md (check:drift, verifierad backup, pengakontroll och konsultens underlag).");

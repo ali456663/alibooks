@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -15,8 +16,8 @@ public record PeriodCloseCheckResult(
     int lateBookedVoucherCount,
     int longestBookingLagDays,
     List<LateBookedVoucher> lateBookedVouchers,
-    int balanceDifference,
-    int trialBalanceDifference,
+    BigDecimal balanceDifference,
+    BigDecimal trialBalanceDifference,
     int voucherCriticalIssueCount,
     int voucherWarningIssueCount,
     int vatCriticalIssueCount,
@@ -24,19 +25,19 @@ public record PeriodCloseCheckResult(
     int vatProofIncompleteCount,
     int vatProofSettlementMissingCount,
     int vatProofPaymentMissingCount,
-    int journalIntegrityDifference,
+    BigDecimal journalIntegrityDifference,
     int journalIntegrityMissingEvidenceCount,
-    int bankReconciliationDifference,
+    java.math.BigDecimal bankReconciliationDifference,
     int bankReconciliationCriticalIssueCount,
     int bankReconciliationWarningIssueCount,
     int receivablesInvoiceCount,
-    int receivablesTotalOutstanding,
-    int receivablesOverdueOutstanding,
-    int receivablesDueSoonOutstanding,
+    java.math.BigDecimal receivablesTotalOutstanding,
+    java.math.BigDecimal receivablesOverdueOutstanding,
+    java.math.BigDecimal receivablesDueSoonOutstanding,
     int payablesInvoiceCount,
-    int payablesTotalOutstanding,
-    int payablesOverdueOutstanding,
-    int payablesDueSoonOutstanding,
+    java.math.BigDecimal payablesTotalOutstanding,
+    java.math.BigDecimal payablesOverdueOutstanding,
+    java.math.BigDecimal payablesDueSoonOutstanding,
     int voucherApprovedCount,
     int voucherMissingApprovalCount,
     int voucherPendingApprovalCount,

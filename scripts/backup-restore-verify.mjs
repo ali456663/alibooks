@@ -93,43 +93,57 @@ export function tableRowCounts(query) {
 }
 
 const MONEY_COLUMNS = [
-  ["products", "price", "price_minor"],
-  ["products", "discount_price", "discount_price_minor"],
-  ["customer_orders", "ordinary_price", "ordinary_price_minor"],
-  ["customer_orders", "discount_amount", "discount_amount_minor"],
-  ["customer_orders", "net_amount", "net_amount_minor"],
-  ["customer_orders", "vat_amount", "vat_amount_minor"],
-  ["customer_orders", "total_amount", "total_amount_minor"],
-  ["customer_orders", "paid_amount", "paid_amount_minor"],
-  ["customer_orders", "refunded_amount", "refunded_amount_minor"],
-  ["invoice_payments", "amount", "amount_minor"],
-  ["supplier_invoices", "total_amount", "total_amount_minor"],
-  ["supplier_invoices", "vat_amount", "vat_amount_minor"],
-  ["supplier_invoices", "net_amount", "net_amount_minor"],
-  ["supplier_invoices", "paid_amount", "paid_amount_minor"],
-  ["supplier_invoice_payments", "amount", "amount_minor"],
-  ["expenses", "net_amount", "net_amount_minor"],
-  ["expenses", "vat_amount", "vat_amount_minor"],
-  ["expenses", "total_amount", "total_amount_minor"],
-  ["card_purchases", "net_amount", "net_amount_minor"],
-  ["card_purchases", "vat_amount", "vat_amount_minor"],
-  ["card_purchases", "total_amount", "total_amount_minor"],
-  ["stripe_payouts", "gross_amount", "gross_amount_minor"],
-  ["stripe_payouts", "fee_amount", "fee_amount_minor"],
-  ["stripe_payouts", "net_amount", "net_amount_minor"],
-  ["bank_reconciliation_entries", "amount", "amount_minor"],
+  ["products", "price", "price_minor", { oreAllowed: true }],
+  ["products", "discount_price", "discount_price_minor", { oreAllowed: true }],
+  ["customer_orders", "ordinary_price", "ordinary_price_minor", { oreAllowed: true }],
+  ["customer_orders", "discount_amount", "discount_amount_minor", { oreAllowed: true }],
+  ["customer_orders", "net_amount", "net_amount_minor", { oreAllowed: true }],
+  ["customer_orders", "vat_amount", "vat_amount_minor", { oreAllowed: true }],
+  ["customer_orders", "total_amount", "total_amount_minor", { oreAllowed: true }],
+  ["customer_orders", "paid_amount", "paid_amount_minor", { oreAllowed: true }],
+  ["customer_orders", "refunded_amount", "refunded_amount_minor", { oreAllowed: true }],
+  ["invoice_payments", "amount", "amount_minor", { oreAllowed: true }],
+  ["supplier_invoices", "total_amount", "total_amount_minor", { oreAllowed: true }],
+  ["supplier_invoices", "vat_amount", "vat_amount_minor", { oreAllowed: true }],
+  ["supplier_invoices", "net_amount", "net_amount_minor", { oreAllowed: true }],
+  ["supplier_invoices", "paid_amount", "paid_amount_minor", { oreAllowed: true }],
+  ["supplier_invoice_payments", "amount", "amount_minor", { oreAllowed: true }],
+  // numeric(19,2) since step 4 of the ore migration: receipts keep exact ore.
+  ["expenses", "net_amount", "net_amount_minor", { oreAllowed: true }],
+  ["expenses", "vat_amount", "vat_amount_minor", { oreAllowed: true }],
+  ["expenses", "total_amount", "total_amount_minor", { oreAllowed: true }],
+  ["card_purchases", "net_amount", "net_amount_minor", { oreAllowed: true }],
+  ["card_purchases", "vat_amount", "vat_amount_minor", { oreAllowed: true }],
+  ["card_purchases", "total_amount", "total_amount_minor", { oreAllowed: true }],
+  ["stripe_payouts", "gross_amount", "gross_amount_minor", { oreAllowed: true }],
+  ["stripe_payouts", "fee_amount", "fee_amount_minor", { oreAllowed: true }],
+  ["stripe_payouts", "net_amount", "net_amount_minor", { oreAllowed: true }],
+  ["bank_reconciliation_entries", "amount", "amount_minor", { oreAllowed: true }],
   ["vat_filings", "output_vat", "output_vat_minor"],
   ["vat_filings", "input_vat", "input_vat_minor"],
   ["vat_filings", "vat_to_pay", "vat_to_pay_minor"],
-  ["journal_entries", "debit", "debit_minor"],
-  ["journal_entries", "credit", "credit_minor"],
-  ["owner_transactions", "amount", "amount_minor"],
+  // Ore are allowed in the journal since step 2 of the ore migration
+  // (numeric(19,2)). An older integer backup cannot hold ore, and the rounding
+  // check below still rejects more than two decimals in any column type.
+  ["journal_entries", "debit", "debit_minor", { oreAllowed: true }],
+  ["journal_entries", "credit", "credit_minor", { oreAllowed: true }],
+  ["owner_transactions", "amount", "amount_minor", { oreAllowed: true }],
   ["audit_events", "amount", "amount_minor"],
 ];
 
-const OPERATIONAL_MONEY_GUARDS = [
-  "supplier_invoices", "expenses", "card_purchases", "stripe_payouts",
-  "bank_reconciliation_entries", "vat_filings", "owner_transactions", "audit_events",
+// [table, trigger, guard function]. Ore-capable documents use the decimal guard
+// (two decimals, ore shadow = amount * 100); whole-krona tables keep the operational guard.
+const MONEY_GUARD_TRIGGERS = [
+  ["customer_orders", "a_customer_orders_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["invoice_payments", "a_invoice_payment_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["supplier_invoices", "a_supplier_invoices_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["expenses", "a_expenses_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["card_purchases", "a_card_purchases_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["stripe_payouts", "a_stripe_payouts_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["bank_reconciliation_entries", "a_bank_reconciliation_entries_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["owner_transactions", "a_owner_transactions_money_integrity_guard", "guard_decimal_money_integrity"],
+  ["vat_filings", "a_vat_filings_money_integrity_guard", "guard_operational_money_integrity"],
+  ["audit_events", "a_audit_events_money_integrity_guard", "guard_operational_money_integrity"],
 ];
 
 const SCHEMA_INVENTORIES = new WeakMap();
@@ -184,11 +198,11 @@ function verifyMoneyModel(query) {
     throw new Error("Restored database has no valid SEK minor-unit exponent of 2.");
   }
 
-  const mismatchSelects = MONEY_COLUMNS.map(([table, legacy, minor]) =>
+  const mismatchSelects = MONEY_COLUMNS.map(([table, legacy, minor, options = {}]) =>
     `SELECT '${table}.${legacy}' AS field, count(*) AS mismatch_count FROM public."${table}"
       WHERE ("${legacy}" IS NULL) <> ("${minor}" IS NULL)
          OR ("${legacy}" IS NOT NULL AND
-             (CAST("${legacy}" AS numeric) <> TRUNC(CAST("${legacy}" AS numeric))
+             (${options.oreAllowed ? "false" : `CAST("${legacy}" AS numeric) <> TRUNC(CAST("${legacy}" AS numeric))`}
               OR CAST("${legacy}" AS numeric) * 100 <> ROUND(CAST("${legacy}" AS numeric) * 100, 0)
               OR "${minor}" IS DISTINCT FROM CAST("${legacy}" AS numeric) * 100))`);
   const mismatchRows = JSON.parse(query(`SELECT coalesce(json_agg(m), '[]'::json)
@@ -229,26 +243,26 @@ function verifyMoneyModel(query) {
     throw new Error("Restored database has no latest verified zero-issue full money check after the required guards.");
   }
 
-  const expectedOperationalGuards = OPERATIONAL_MONEY_GUARDS.map(table => {
+  const expectedMoneyGuards = MONEY_GUARD_TRIGGERS.map(([table, trigger, guardFunction]) => {
     const argumentsForTable = MONEY_COLUMNS.filter(([name]) => name === table)
       .flatMap(([, legacy, minor]) => [legacy, minor]);
-    return `('${table}', 'a_${table}_money_integrity_guard', ${argumentsForTable.length}, '${Buffer.from(`${argumentsForTable.join("\0")}\0`).toString("hex")}')`;
+    return `('${table}', '${trigger}', '${guardFunction}', ${argumentsForTable.length}, '${Buffer.from(`${argumentsForTable.join("\0")}\0`).toString("hex")}')`;
   });
-  const operationalGuards = Number(query(`SELECT count(*) FROM (VALUES ${expectedOperationalGuards.join(", ")})
-      AS expected(table_name, trigger_name, argument_count, argument_hex)
+  const moneyGuards = Number(query(`SELECT count(*) FROM (VALUES ${expectedMoneyGuards.join(", ")})
+      AS expected(table_name, trigger_name, function_name, argument_count, argument_hex)
     JOIN pg_class table_ref ON table_ref.relname = expected.table_name
     JOIN pg_namespace table_schema ON table_schema.oid = table_ref.relnamespace
     JOIN pg_trigger t ON t.tgrelid = table_ref.oid AND t.tgname = expected.trigger_name
     JOIN pg_proc guard ON guard.oid = t.tgfoid
     JOIN pg_namespace guard_schema ON guard_schema.oid = guard.pronamespace
     WHERE table_schema.nspname = 'public' AND guard_schema.nspname = 'public'
-      AND guard.proname = 'guard_operational_money_integrity'
+      AND guard.proname = expected.function_name
       AND t.tgenabled = 'O' AND NOT t.tgisinternal
       AND (t.tgtype & 23) = 23
       AND t.tgnargs = expected.argument_count
       AND encode(t.tgargs, 'hex') = expected.argument_hex;`));
-  if (operationalGuards !== OPERATIONAL_MONEY_GUARDS.length) {
-    throw new Error("Restored database is missing enabled operational money integrity guards with exact field arguments.");
+  if (moneyGuards !== MONEY_GUARD_TRIGGERS.length) {
+    throw new Error("Restored database is missing enabled money integrity guards with the expected function and exact field arguments.");
   }
   try {
     query(`CREATE TEMP TABLE operational_money_guard_probe
@@ -271,6 +285,39 @@ function verifyMoneyModel(query) {
       END $$;`);
   } catch {
     throw new Error("Restored operational money guard does not reject invalid currency and minor amounts.");
+  }
+  try {
+    query(`CREATE TEMP TABLE decimal_money_guard_probe
+        (amount numeric(19,2), amount_minor bigint, currency_code text);
+      CREATE TEMP TABLE decimal_money_guard_sub_ore_probe
+        (amount numeric, amount_minor bigint, currency_code text);
+      CREATE TRIGGER probe_decimal_money_guard BEFORE INSERT ON decimal_money_guard_probe
+        FOR EACH ROW EXECUTE FUNCTION public.guard_decimal_money_integrity('amount', 'amount_minor');
+      CREATE TRIGGER probe_decimal_money_sub_ore_guard BEFORE INSERT ON decimal_money_guard_sub_ore_probe
+        FOR EACH ROW EXECUTE FUNCTION public.guard_decimal_money_integrity('amount', 'amount_minor');
+      DO $$ BEGIN
+        BEGIN
+          INSERT INTO decimal_money_guard_probe VALUES (1.01, 101, 'EUR');
+          RAISE EXCEPTION 'Invalid decimal currency was allowed';
+        EXCEPTION WHEN check_violation THEN
+          IF SQLERRM <> 'Invalid operational money currency' THEN RAISE; END IF;
+        END;
+        BEGIN
+          INSERT INTO decimal_money_guard_probe VALUES (1.01, 100, 'SEK');
+          RAISE EXCEPTION 'Invalid decimal minor amount was allowed';
+        EXCEPTION WHEN check_violation THEN
+          IF SQLERRM <> 'Invalid operational money values: amount' THEN RAISE; END IF;
+        END;
+        BEGIN
+          INSERT INTO decimal_money_guard_sub_ore_probe VALUES (1.005, 100, 'SEK');
+          RAISE EXCEPTION 'Sub-ore amount was allowed';
+        EXCEPTION WHEN check_violation THEN
+          IF SQLERRM <> 'Sub-ore operational amount: amount' THEN RAISE; END IF;
+        END;
+        INSERT INTO decimal_money_guard_probe VALUES (1.01, 101, 'SEK');
+      END $$;`);
+  } catch {
+    throw new Error("Restored decimal money guard does not accept exact ore and reject invalid currency, sub-ore and minor amounts.");
   }
 
   const unbalancedVouchers = Number(query(`SELECT count(*) FROM
@@ -311,7 +358,7 @@ function verifyMoneyModel(query) {
     minorUnitExponent: currency.minor_unit_exponent,
     moneyColumnsVerified: MONEY_COLUMNS.length,
     moneyMigrationRunsVerified: verifiedRuns,
-    operationalMoneyGuardsVerified: operationalGuards,
+    moneyGuardsVerified: moneyGuards,
     unbalancedVouchers,
     sealedVouchersVerified: Number(query("SELECT count(*) FROM public.journal_voucher_registry;")),
   };

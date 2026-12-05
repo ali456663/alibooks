@@ -70,6 +70,12 @@ leverantorsfaktura vid betalning i stallet for fakturadatum; kontrollera
 kodvagarna i `AccountingService` innan metoden anvands skarpt. Automatisk
 momsklassificering av en verksamhets tjanster ingar inte.
 
+Balansrapporten visar "Arets resultat" (2019 enskild firma, 2099 AB) bara for
+rapportens kalenderar. Resultat fran tidigare ar som saknar bokslutsverifikat
+(8999 mot resultatkonto) visas pa en egen rad, 2010 for enskild firma och 2098
+for AB, sa att balansrakningen fortsatt balanserar. Raden ar en signal om att
+ett tidigare ar inte ar bokslutat; den bokfor ingenting.
+
 ## Belopp, sparbarhet och arkiv
 
 Legacy-belopp i journalen ar fortfarande `int` i hela SEK. `debit_minor` och

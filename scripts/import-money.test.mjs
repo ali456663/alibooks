@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseWholeSekInput, parseSekMinor, wholeSekFromMinor, bankRowAmount, verifiedSieLines } from "../frontend/src/lib/import-money.js";
+import { parseOreInput } from "../frontend/src/lib/journal-money.js";
+import { parseSekMinor, bankRowAmount, verifiedSieLines } from "../frontend/src/lib/import-money.js";
 import { parseBankCsv } from "../frontend/src/lib/bank-csv.js";
 import { analyzeSieText } from "../frontend/src/lib/sie-analysis.js";
 
@@ -10,16 +11,22 @@ for (const [input, expected] of [["0,01", 1n], ["-0.01", -1n], ["1 234,56 SEK", 
 for (const input of ["", "abc", "12foo34", "1e3", "1,234", "1.234,56", "1 23", "12.345", "Infinity", "2147483647.01", "--1", null]) {
   test(`reject ambiguous money: ${input}`, () => assert.throws(() => parseSekMinor(input)));
 }
-test("whole SEK form input never rounds decimals", () => {
-  assert.equal(parseWholeSekInput("1250"), 1250);
-  assert.equal(parseWholeSekInput(""), 0);
-  assert.equal(parseWholeSekInput("1250,50"), null);
-  assert.equal(parseWholeSekInput("1250.50"), null);
-  assert.equal(parseWholeSekInput("2147483648"), null);
+test("form input takes ore exactly and never rounds a third decimal", () => {
+  assert.equal(parseOreInput("1250"), 125000);
+  assert.equal(parseOreInput(""), 0);
+  assert.equal(parseOreInput("1250,50"), 125050);
+  assert.equal(parseOreInput("1250.5"), 125050);
+  assert.equal(parseOreInput("1250.505"), null);
+  assert.equal(parseOreInput("-1"), null);
+  assert.equal(parseOreInput("2147483648"), null);
 });
-test("whole-SEK boundary refuses positive and negative ore", () => {
-  assert.equal(wholeSekFromMinor(-10000n), -100);
-  for (const amount of [1n, -1n, 123456n, -123456n]) assert.throws(() => wholeSekFromMinor(amount), /oren/);
+test("bank rows keep ore exactly since step 4", () => {
+  assert.equal(bankRowAmount(["-123,40"], { amountIndex: 0, creditIndex: -1, debitIndex: -1 }), -123.4);
+  assert.equal(bankRowAmount(["", "0,01"], { amountIndex: -1, creditIndex: 0, debitIndex: 1 }), -0.01);
+  const rows = parseBankCsv("Datum;Text;Belopp\n2026-09-01;Kaffe;-1 234,56\n2026-09-02;In;0,01");
+  assert.equal(rows[0].amount, -1234.56);
+  assert.equal(rows[1].amount, 0.01);
+  assert.throws(() => bankRowAmount(["12,345"], { amountIndex: 0, creditIndex: -1, debitIndex: -1 }));
 });
 test("explicit zero does not fall back to balance or other columns", () => {
   assert.equal(bankRowAmount(["0", "900", "800"], { amountIndex: 0, creditIndex: 1, debitIndex: 2 }), 0);
@@ -37,27 +44,32 @@ for (const csv of [
   "Datum;Belopp;Amount\n2026-09-01;100;200",
   "Datum;Belopp\n2026-09-01;100;200",
   "Datum;Belopp\n2026-09-01;invalid",
-  "Datum;Belopp\n2026-09-01;100\n2026-09-02;0,01",
   "Datum;Belopp\n2026-09-01;\"100",
   'Datum;Belopp\n2026-09-01;"1"00',
   'Datum;Belopp\n2026-09-01;1"00"',
 ]) {
   test(`bank file rejects entire invalid input: ${csv}`, () => assert.throws(() => parseBankCsv(csv)));
 }
-test("quoted decimal field accepted only when exactly whole SEK", () => {
+test("quoted decimal field keeps ore exactly", () => {
   assert.equal(parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,00"')[0].amount, 125);
-  assert.throws(() => parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,01"'), /Rad 2.*oren/);
+  assert.equal(parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,01"')[0].amount, 125.01);
+  assert.throws(() => parseBankCsv('Date,Description,Amount\n2026-09-01,Sale,"125,015"'), /Rad 2/);
 });
 
 const sie = (debit, credit, tag = "TRANS", date = "20260901") => `#VER "A" "1" ${date} "Test"\n{\n#${tag} 1930 {} ${debit}\n#TRANS 3000 {} ${credit}\n}`;
-test("SIE preview preserves ore, serializes, but cannot book it", () => {
+test("SIE voucher with ore is booked with the exact ore amount", () => {
   const analysis = analyzeSieText(sie("100.01", "-100.01"));
   const voucher = JSON.parse(JSON.stringify(analysis)).previewVouchers[0];
   assert.equal(voucher.transactionsList[0].amountMinor, "10001");
   assert.equal(voucher.transactionsList[0].debit, 100.01);
-  assert.equal(voucher.simpleManualImport, false);
+  assert.equal(voucher.simpleManualImport, true);
   assert.equal(analysis.unbalancedVouchers, 0);
-  assert.throws(() => verifiedSieLines(voucher), /oren/);
+  const lines = verifiedSieLines(voucher);
+  assert.equal(lines.amount, 100.01);
+  assert.equal(lines.amountMinor, 10001n);
+  assert.equal(JSON.stringify({ amount: lines.amount }), '{"amount":100.01}');
+  assert.equal(lines.debitLine.account, "1930");
+  assert.equal(lines.creditLine.account, "3000");
 });
 test("one ore imbalance cannot pass as balanced", () => {
   const analysis = analyzeSieText(sie("100.01", "-100"));

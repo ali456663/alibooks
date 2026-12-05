@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -79,7 +80,7 @@ class AccountingExportControllerTest {
   }
 
   @Test
-  void journalEntriesExportStopsWhenMinorShadowContainsOre() {
+  void journalEntriesExportKeepsOreExactly() {
     JournalEntry entry = new JournalEntry(
         null,
         new Account("1930", "Foretagskonto"),
@@ -93,13 +94,13 @@ class AccountingExportControllerTest {
     when(accountingService.findAllEntries()).thenReturn(List.of(entry));
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
 
-    assertThatThrownBy(() -> controller.exportJournalEntries(authorizationHeader, null, null))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("contains ore");
+    String csv = new String(controller.exportJournalEntries(authorizationHeader, null, null).getBody(),
+        java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(csv).contains(",1250.50,0,125050,0,");
   }
 
   @Test
-  void vatFilingExportStopsPerRowWhenMinorShadowContainsOre() {
+  void vatFilingExportKeepsOreExactly() {
     VatFiling filing = new VatFiling();
     ReflectionTestUtils.setField(filing, "periodFrom", LocalDate.of(2026, 7, 1));
     ReflectionTestUtils.setField(filing, "periodTo", LocalDate.of(2026, 7, 31));
@@ -113,9 +114,9 @@ class AccountingExportControllerTest {
     when(vatFilingService.findAll()).thenReturn(List.of(filing));
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
 
-    assertThatThrownBy(() -> accountingController().exportVatFilings(authorizationHeader))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("innehåller ören");
+    String csv = new String(accountingController().exportVatFilings(authorizationHeader).getBody(),
+        java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(csv).contains(",1250.50,0,1250.50,125050,0,125050,");
   }
 
   @Test
@@ -125,11 +126,11 @@ class AccountingExportControllerTest {
     ProfitAndLossReport report = new ProfitAndLossReport(
         from,
         to,
-        List.of(new ReportLine("3041", "Forsaljning", 2000)),
-        List.of(new ReportLine("5420", "Programvaror", 500)),
-        2000,
-        500,
-        1500
+        List.of(new ReportLine("3041", "Forsaljning", BigDecimal.valueOf(2000))),
+        List.of(new ReportLine("5420", "Programvaror", BigDecimal.valueOf(500))),
+        BigDecimal.valueOf(2000),
+        BigDecimal.valueOf(500),
+        BigDecimal.valueOf(1500)
     );
     when(accountingService.createProfitAndLossReport(from, to)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -157,11 +158,11 @@ class AccountingExportControllerTest {
     LocalDate to = LocalDate.of(2026, 7, 31);
     BalanceReport report = new BalanceReport(
         to,
-        List.of(new ReportLine("1930", "Foretagskonto", 2000)),
-        List.of(new ReportLine("2010", "Eget kapital", -2000)),
-        2000,
-        -2000,
-        0
+        List.of(new ReportLine("1930", "Foretagskonto", BigDecimal.valueOf(2000))),
+        List.of(new ReportLine("2010", "Eget kapital", BigDecimal.valueOf(-2000))),
+        BigDecimal.valueOf(2000),
+        BigDecimal.valueOf(-2000),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createBalanceReport(to)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -232,14 +233,14 @@ class AccountingExportControllerTest {
     TrialBalanceReport report = new TrialBalanceReport(
         from,
         to,
-        List.of(new TrialBalanceLine("1930", "Foretagskonto", 0, 0, 1250, 0, 1250, 0)),
-        0,
-        0,
-        1250,
-        1250,
-        1250,
-        1250,
-        0
+        List.of(new TrialBalanceLine("1930", "Foretagskonto", BigDecimal.valueOf(0), BigDecimal.valueOf(0), BigDecimal.valueOf(1250), BigDecimal.valueOf(0), BigDecimal.valueOf(1250), BigDecimal.valueOf(0))),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createTrialBalanceReport(from, to)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -273,10 +274,10 @@ class AccountingExportControllerTest {
         List.of(new GeneralLedgerAccount(
             "1930",
             "Foretagskonto",
-            0,
-            1250,
-            0,
-            1250,
+            BigDecimal.valueOf(0),
+            BigDecimal.valueOf(1250),
+            BigDecimal.valueOf(0),
+            BigDecimal.valueOf(1250),
             List.of(new GeneralLedgerEntry(
                 10L,
                 LocalDate.of(2026, 7, 10),
@@ -289,16 +290,16 @@ class AccountingExportControllerTest {
                 "traceable",
                 "",
                 "",
-                1250,
-                0,
-                1250,
+                BigDecimal.valueOf(1250),
+                BigDecimal.valueOf(0),
+                BigDecimal.valueOf(1250),
                 "A".repeat(64)
             ))
         )),
         1,
         1,
-        1250,
-        0
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createGeneralLedgerReport(from, to, "1930")).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -333,8 +334,8 @@ class AccountingExportControllerTest {
         List.of(),
         0,
         0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     );
     when(accountingService.createGeneralLedgerReport(from, to, accountNumber)).thenReturn(report);
     String authorizationHeader = "Bearer " + jwtService.createToken("ali@example.com");
@@ -361,9 +362,9 @@ class AccountingExportControllerTest {
         1,
         3,
         3,
-        1250,
-        1250,
-        0,
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0),
         0,
         0,
         0,
@@ -433,8 +434,8 @@ class AccountingExportControllerTest {
         1,
         1,
         List.of(
-            new AccountSignControlLine("1930", "Foretagskonto", "debit", -500, "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
-            new AccountSignControlLine("1580", "Stripe-fordran", "debit", -100, "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
+            new AccountSignControlLine("1930", "Foretagskonto", "debit", BigDecimal.valueOf(-500), "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
+            new AccountSignControlLine("1580", "Stripe-fordran", "debit", BigDecimal.valueOf(-100), "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
         )
     );
     when(accountingService.createAccountSignControlReport(from, to)).thenReturn(report);
@@ -478,8 +479,8 @@ class AccountingExportControllerTest {
         1,
         1,
         List.of(
-            new VoucherControlIssue("critical", "unbalanced_voucher", "M-1", "M", null, 1, LocalDate.of(2026, 7, 10), 100, 0, "Voucher does not balance."),
-            new VoucherControlIssue("warning", "evidence_missing_receipt_hash", "K-1", "K", null, 1, LocalDate.of(2026, 7, 11), 200, 200, "Voucher K-1 has receipt evidence without SHA-256 archive hash.")
+            new VoucherControlIssue("critical", "unbalanced_voucher", "M-1", "M", null, 1, LocalDate.of(2026, 7, 10), BigDecimal.valueOf(100), BigDecimal.valueOf(0), "Voucher does not balance."),
+            new VoucherControlIssue("warning", "evidence_missing_receipt_hash", "K-1", "K", null, 1, LocalDate.of(2026, 7, 11), BigDecimal.valueOf(200), BigDecimal.valueOf(200), "Voucher K-1 has receipt evidence without SHA-256 archive hash.")
         )
     );
     when(accountingService.createVoucherControlReport(from, to)).thenReturn(report);
@@ -514,9 +515,9 @@ class AccountingExportControllerTest {
         Instant.parse("2026-07-31T10:00:00Z"),
         2,
         1,
-        1250,
-        1250,
-        0,
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(1250),
+        BigDecimal.valueOf(0),
         0,
         "A".repeat(64),
         "B".repeat(64),
@@ -530,8 +531,8 @@ class AccountingExportControllerTest {
                 "1930",
                 "Foretagskonto",
                 "Invoice payment",
-                1250,
-                0,
+                BigDecimal.valueOf(1250),
+                BigDecimal.valueOf(0),
                 "invoice",
                 "F-2026-0001",
                 "traceable",

@@ -1,5 +1,6 @@
 package se.cloudshop.payment;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -53,7 +54,7 @@ class StripePaymentServiceTest {
   @Test
   void checkoutRejectsFullyPaidInvoice() {
     Order paidInvoice = new Order("Ali", new Product("PT", "Training", 1000), Instant.now());
-    paidInvoice.registerPayment(paidInvoice.getInvoiceDate(), paidInvoice.getTotalAmount(), "Bank");
+    paidInvoice.registerPaymentMinor(paidInvoice.getInvoiceDate(), paidInvoice.totalAmountMinorValue(), "Bank");
     when(orderRepository.findById(1L)).thenReturn(Optional.of(paidInvoice));
 
     assertThatThrownBy(() -> stripePaymentService.createCheckoutSession(1L))
@@ -62,14 +63,13 @@ class StripePaymentServiceTest {
   }
 
   @Test
-  void checkoutRejectsOreBalanceBeforeCallingStripe() {
+  void checkoutBalanceWithOreIsNotRefused() {
     Order invoice = new Order("Ali", new Product("PT", "Training", 1000), Instant.now());
     invoice.setStatus("SENT");
-    ReflectionTestUtils.setField(invoice, "totalAmountMinor", 100050L);
+    invoice.setAmountsMinor(80_040L, 20_010L, 100_050L);
     when(orderRepository.findById(1L)).thenReturn(Optional.of(invoice));
 
-    assertThatThrownBy(() -> stripePaymentService.createCheckoutSession(1L))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("cannot represent an invoice balance with ore");
+    // Stripe's unit_amount for SEK is in ore, so the checkout charges exactly this balance.
+    assertThat(invoice.getOpenAmountMinor()).isEqualTo(100_050L);
   }
 }

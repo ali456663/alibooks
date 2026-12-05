@@ -31,6 +31,8 @@ public class AccountSeeder implements CommandLineRunner {
     upsert("3041", "Forsaljning tjanster 25 procent", "BOTH");
     upsert("3042", "Forsaljning tjanster 12 procent", "BOTH");
     upsert("3043", "Forsaljning tjanster 6 procent", "BOTH");
+    // Ore rounding of the VAT settlement. Account to be confirmed by the accountant (ore plan, step 3).
+    upsert("3740", "Oresutjamning", "BOTH");
     upsert("4010", "Inkop", "BOTH");
     upsert("5410", "Forbrukningsinventarier", "BOTH");
     upsert("5420", "Programvaror", "BOTH");

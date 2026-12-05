@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -62,30 +63,34 @@ class AccountingPeriodLockServiceTest {
   }
 
   @Test
-  void lateVoucherAmountsCannotWrapDuringPeriodClose() {
+  void lateVoucherAmountsBeyondTheOldWholeKronaRangeAreSummedExactly() {
     LocalDate date = LocalDate.now().minusDays(50);
     Account bank = new Account("1930", "Bank");
     when(journalEntryRepository.findAll()).thenReturn(List.of(
         new JournalEntry(null, bank, "M-1", Integer.MAX_VALUE, 0, "Test", date),
         new JournalEntry(null, bank, "M-1", 1, 0, "Test", date)
     ));
-    assertThatThrownBy(() -> periodLockService.closePeriod(LocalDate.now(), "test"))
-        .isInstanceOf(ReportAmounts.LimitExceeded.class);
-    verify(settingsService, never()).lockAccountingThroughDate(any());
+    mockCleanProfessionalControls(LocalDate.now());
+
+    PeriodCloseCheckResult result = periodLockService.checkPeriod(LocalDate.now());
+
+    assertThat(result.lateBookedVouchers()).singleElement()
+        .satisfies(voucher -> assertThat(voucher.debit()).isEqualByComparingTo("2147483648"));
   }
 
   @Test
-  void lateVoucherOreStopsPeriodCloseInsteadOfRounding() {
+  void lateVoucherWithOreIsReportedExactlyInsteadOfRounded() {
     LocalDate date = LocalDate.now().minusDays(50);
     Account bank = new Account("1930", "Bank");
     JournalEntry entry = new JournalEntry(null, bank, "M-1", 125, 0, "Test", date);
     ReflectionTestUtils.setField(entry, "debitMinor", 12_550L);
     when(journalEntryRepository.findAll()).thenReturn(List.of(entry));
+    mockCleanProfessionalControls(LocalDate.now());
 
-    assertThatThrownBy(() -> periodLockService.closePeriod(LocalDate.now(), "test"))
-        .isInstanceOfSatisfying(org.springframework.web.server.ResponseStatusException.class,
-            exception -> assertThat(exception.getStatusCode().value()).isEqualTo(422));
-    verify(settingsService, never()).lockAccountingThroughDate(any());
+    PeriodCloseCheckResult result = periodLockService.checkPeriod(LocalDate.now());
+
+    assertThat(result.lateBookedVouchers()).singleElement()
+        .satisfies(voucher -> assertThat(voucher.debit()).isEqualByComparingTo("125.50"));
   }
 
   @Test
@@ -157,11 +162,11 @@ class AccountingPeriodLockServiceTest {
     when(receivablesReportService.createAgingReport(any())).thenReturn(new ReceivablesAgingReport(
         LocalDate.now(),
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
+        new java.math.BigDecimal("0"),
         List.of(),
         List.of()
     ));
@@ -194,9 +199,9 @@ class AccountingPeriodLockServiceTest {
         Instant.EPOCH,
         0,
         0,
-        0,
-        0,
-        0,
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
         0,
         "",
         "",
@@ -213,21 +218,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        1000,
-        900,
-        100
+        BigDecimal.valueOf(1000),
+        BigDecimal.valueOf(900),
+        BigDecimal.valueOf(100)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        1000,
-        900,
-        1000,
-        900,
-        100
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(1000),
+        BigDecimal.valueOf(900),
+        BigDecimal.valueOf(1000),
+        BigDecimal.valueOf(900),
+        BigDecimal.valueOf(100)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,
@@ -265,8 +270,8 @@ class AccountingPeriodLockServiceTest {
     PeriodCloseCheckResult result = periodLockService.checkPeriod(lockDate);
 
     assertThat(result.readyToLock()).isFalse();
-    assertThat(result.balanceDifference()).isEqualTo(100);
-    assertThat(result.trialBalanceDifference()).isEqualTo(100);
+    assertThat(result.balanceDifference()).isEqualByComparingTo("100");
+    assertThat(result.trialBalanceDifference()).isEqualByComparingTo("100");
     assertThat(result.voucherCriticalIssueCount()).isEqualTo(1);
     assertThat(result.vatCriticalIssueCount()).isEqualTo(1);
     assertThat(result.sieExportReady()).isFalse();
@@ -289,21 +294,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,
@@ -372,21 +377,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,
@@ -426,9 +431,9 @@ class AccountingPeriodLockServiceTest {
         Instant.EPOCH,
         2,
         1,
-        100,
-        90,
-        10,
+        BigDecimal.valueOf(100),
+        BigDecimal.valueOf(90),
+        BigDecimal.valueOf(10),
         1,
         "B".repeat(64),
         "C".repeat(64),
@@ -439,7 +444,7 @@ class AccountingPeriodLockServiceTest {
     PeriodCloseCheckResult result = periodLockService.checkPeriod(lockDate);
 
     assertThat(result.readyToLock()).isFalse();
-    assertThat(result.journalIntegrityDifference()).isEqualTo(10);
+    assertThat(result.journalIntegrityDifference()).isEqualByComparingTo("10");
     assertThat(result.journalIntegrityMissingEvidenceCount()).isEqualTo(1);
     assertThat(result.blockers())
         .anyMatch(blocker -> blocker.contains("integritetskontroll har differens"))
@@ -470,9 +475,9 @@ class AccountingPeriodLockServiceTest {
         2,
         1,
         List.of(
-            new AccountSignControlLine("1930", "Foretagskonto", "debit", -500, "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
-            new AccountSignControlLine("2710", "Personalskatt", "credit", -500, "critical", "critical", true, "2710 Personalskatt har ovantat minussaldo -500 SEK."),
-            new AccountSignControlLine("1580", "Stripe-fordran", "debit", -100, "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
+            new AccountSignControlLine("1930", "Foretagskonto", "debit", BigDecimal.valueOf(-500), "critical", "critical", true, "1930 Foretagskonto har ovantat minussaldo -500 SEK."),
+            new AccountSignControlLine("2710", "Personalskatt", "credit", BigDecimal.valueOf(-500), "critical", "critical", true, "2710 Personalskatt har ovantat minussaldo -500 SEK."),
+            new AccountSignControlLine("1580", "Stripe-fordran", "debit", BigDecimal.valueOf(-100), "warning", "warning", false, "1580 Stripe-fordran har ovantat minussaldo -100 SEK.")
         )
     ));
 
@@ -511,7 +516,7 @@ class AccountingPeriodLockServiceTest {
     PeriodCloseCheckResult result = periodLockService.checkPeriod(lockDate);
 
     assertThat(result.readyToLock()).isFalse();
-    assertThat(result.bankReconciliationDifference()).isEqualTo(250);
+    assertThat(result.bankReconciliationDifference()).isEqualByComparingTo("250");
     assertThat(result.bankReconciliationCriticalIssueCount()).isEqualTo(1);
     assertThat(result.bankReconciliationWarningIssueCount()).isEqualTo(1);
     assertThat(result.blockers())
@@ -558,11 +563,11 @@ class AccountingPeriodLockServiceTest {
     when(receivablesReportService.createAgingReport(lockDate)).thenReturn(new ReceivablesAgingReport(
         lockDate,
         2,
-        1500,
-        400,
-        1100,
-        400,
-        0,
+        new java.math.BigDecimal("1500"),
+        new java.math.BigDecimal("400"),
+        new java.math.BigDecimal("1100"),
+        new java.math.BigDecimal("400"),
+        new java.math.BigDecimal("0"),
         List.of(),
         List.of()
     ));
@@ -571,9 +576,9 @@ class AccountingPeriodLockServiceTest {
 
     assertThat(result.readyToLock()).isTrue();
     assertThat(result.receivablesInvoiceCount()).isEqualTo(2);
-    assertThat(result.receivablesTotalOutstanding()).isEqualTo(1500);
-    assertThat(result.receivablesOverdueOutstanding()).isEqualTo(1100);
-    assertThat(result.receivablesDueSoonOutstanding()).isEqualTo(400);
+    assertThat(result.receivablesTotalOutstanding()).isEqualByComparingTo("1500");
+    assertThat(result.receivablesOverdueOutstanding()).isEqualByComparingTo("1100");
+    assertThat(result.receivablesDueSoonOutstanding()).isEqualByComparingTo("400");
     assertThat(result.warnings())
         .anyMatch(warning -> warning.contains("oppna kundfakturor"))
         .anyMatch(warning -> warning.contains("Forfallna kundfordringar"));
@@ -600,9 +605,9 @@ class AccountingPeriodLockServiceTest {
 
     assertThat(result.readyToLock()).isTrue();
     assertThat(result.payablesInvoiceCount()).isEqualTo(3);
-    assertThat(result.payablesTotalOutstanding()).isEqualTo(2400);
-    assertThat(result.payablesOverdueOutstanding()).isEqualTo(1700);
-    assertThat(result.payablesDueSoonOutstanding()).isEqualTo(700);
+    assertThat(result.payablesTotalOutstanding()).isEqualByComparingTo("2400");
+    assertThat(result.payablesOverdueOutstanding()).isEqualByComparingTo("1700");
+    assertThat(result.payablesDueSoonOutstanding()).isEqualByComparingTo("700");
     assertThat(result.warnings())
         .anyMatch(warning -> warning.contains("oppna leverantorsfakturor"))
         .anyMatch(warning -> warning.contains("Forfallna leverantorsskulder"));
@@ -631,8 +636,8 @@ class AccountingPeriodLockServiceTest {
         .satisfies(voucher -> {
           assertThat(voucher.voucherNumber()).isEqualTo("M-55");
           assertThat(voucher.voucherDate()).isEqualTo(oldVoucherDate);
-          assertThat(voucher.debit()).isEqualTo(500);
-          assertThat(voucher.credit()).isEqualTo(500);
+          assertThat(voucher.debit()).isEqualByComparingTo("500");
+          assertThat(voucher.credit()).isEqualByComparingTo("500");
         });
     assertThat(result.warnings())
         .anyMatch(warning -> warning.contains("mer an 35 dagar"));
@@ -643,21 +648,21 @@ class AccountingPeriodLockServiceTest {
         lockDate,
         List.of(),
         List.of(),
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createTrialBalanceReport(null, lockDate)).thenReturn(new TrialBalanceReport(
         null,
         lockDate,
         List.of(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0),
+        BigDecimal.valueOf(0)
     ));
     when(accountingService.createVoucherControlReport(null, lockDate)).thenReturn(new VoucherControlReport(
         null,

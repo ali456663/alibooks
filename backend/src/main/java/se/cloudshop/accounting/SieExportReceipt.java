@@ -1,5 +1,6 @@
 package se.cloudshop.accounting;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -13,9 +14,9 @@ public record SieExportReceipt(
     int voucherCount,
     int entryCount,
     int accountCount,
-    int totalDebit,
-    int totalCredit,
-    int difference,
+    BigDecimal totalDebit,
+    BigDecimal totalCredit,
+    BigDecimal difference,
     int criticalIssueCount,
     int warningIssueCount,
     int unbalancedVoucherCount,

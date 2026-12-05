@@ -1,12 +1,13 @@
 package se.cloudshop.supplier;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 public record PayablesAgingBucket(
     String key,
     String title,
     int invoiceCount,
-    int totalRemaining,
+    BigDecimal totalRemaining,
     LocalDate oldestDueDate
 ) {
 }

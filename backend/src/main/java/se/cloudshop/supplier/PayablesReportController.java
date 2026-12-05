@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import se.cloudshop.audit.AuditService;
 import se.cloudshop.auth.AuthHeader;
 import se.cloudshop.export.CsvEscaper;
+import se.cloudshop.money.ReportMoney;
 
 @RestController
 public class PayablesReportController {
@@ -48,18 +49,18 @@ public class PayablesReportController {
     csv.append("AliBooks leverantorsreskontra aldringsanalys\n");
     csv.append("Avstamningsdatum,").append(report.asOf()).append("\n");
     csv.append("Oppna leverantorsfakturor,").append(report.invoiceCount()).append("\n");
-    csv.append("Totalt att betala,").append(report.totalOutstanding()).append("\n");
-    csv.append("Ej forfallet,").append(report.notDueOutstanding()).append("\n");
-    csv.append("Forfallet,").append(report.overdueOutstanding()).append("\n");
-    csv.append("Forfaller inom 5 dagar,").append(report.dueSoonOutstanding()).append("\n");
-    csv.append("Utan forfallodatum,").append(report.noDueDateOutstanding()).append("\n");
-    csv.append("Ingaende moms i oppna fakturor,").append(report.inputVatOutstanding()).append("\n");
+    csv.append("Totalt att betala,").append(ReportMoney.text(report.totalOutstanding())).append("\n");
+    csv.append("Ej forfallet,").append(ReportMoney.text(report.notDueOutstanding())).append("\n");
+    csv.append("Forfallet,").append(ReportMoney.text(report.overdueOutstanding())).append("\n");
+    csv.append("Forfaller inom 5 dagar,").append(ReportMoney.text(report.dueSoonOutstanding())).append("\n");
+    csv.append("Utan forfallodatum,").append(ReportMoney.text(report.noDueDateOutstanding())).append("\n");
+    csv.append("Ingaende moms i oppna fakturor,").append(ReportMoney.text(report.inputVatOutstanding())).append("\n");
     csv.append("\n");
     csv.append("Grupp,Antal,Summa,Aldsta forfallodatum\n");
     for (PayablesAgingBucket bucket : report.buckets()) {
       csv.append(escape(bucket.title())).append(",");
       csv.append(bucket.invoiceCount()).append(",");
-      csv.append(bucket.totalRemaining()).append(",");
+      csv.append(ReportMoney.text(bucket.totalRemaining())).append(",");
       csv.append(bucket.oldestDueDate() == null ? "" : bucket.oldestDueDate()).append("\n");
     }
     csv.append("\n");
@@ -74,10 +75,10 @@ public class PayablesReportController {
       csv.append(escape(invoice.reference())).append(",");
       csv.append(escape(invoice.description())).append(",");
       csv.append(escape(invoice.category())).append(",");
-      csv.append(invoice.netAmount()).append(",");
-      csv.append(invoice.vatAmount()).append(",");
-      csv.append(invoice.totalAmount()).append(",");
-      csv.append(invoice.remainingAmount()).append(",");
+      csv.append(ReportMoney.text(invoice.netAmount())).append(",");
+      csv.append(ReportMoney.text(invoice.vatAmount())).append(",");
+      csv.append(ReportMoney.text(invoice.totalAmount())).append(",");
+      csv.append(ReportMoney.text(invoice.remainingAmount())).append(",");
       csv.append(invoice.daysOverdue()).append(",");
       csv.append(escape(invoice.bucketTitle())).append(",");
       csv.append(invoice.paymentRecommended() ? "Ja" : "Nej").append("\n");
@@ -89,8 +90,8 @@ public class PayablesReportController {
         String.valueOf(report.asOf()),
         "payables_aging_exported",
         String.valueOf(report.asOf()),
-        "Payables aging exported. Outstanding: " + report.totalOutstanding()
-            + ". Overdue: " + report.overdueOutstanding() + ".",
+        "Payables aging exported. Outstanding: " + ReportMoney.text(report.totalOutstanding())
+            + ". Overdue: " + ReportMoney.text(report.overdueOutstanding()) + ".",
         report.invoiceCount(),
         authorizationHeader
     );

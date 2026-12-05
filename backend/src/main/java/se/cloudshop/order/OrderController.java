@@ -1,5 +1,6 @@
 package se.cloudshop.order;
 
+import se.cloudshop.money.RequestMoney;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -131,7 +132,7 @@ public class OrderController {
     savedOrder.captureDocumentSnapshot(settings);
     savedOrder = orderRepository.save(savedOrder);
     auditService.record("invoice", "invoice", savedOrder.getId(), "created", savedOrder.getInvoiceNumber(), "Invoice created",
-        accountingWholeKrona(savedOrder.getTotalAmountMinor(), savedOrder.getTotalAmount(), "fakturans totalbelopp"), authorizationHeader);
+        RequestMoney.auditKronor(savedOrder.totalAmountMinorValue()), authorizationHeader);
     return savedOrder;
   }
 
@@ -164,7 +165,7 @@ public class OrderController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid invoices keep their payment status.");
     }
 
-    int accountingTotal = accountingWholeKrona(order.getTotalAmountMinor(), order.getTotalAmount(), "fakturans totalbelopp");
+    int accountingTotal = RequestMoney.auditKronor(order.totalAmountMinorValue());
     if ("SENT".equals(order.getStatus())) return order;
     if (!"DRAFT".equals(order.getStatus())) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only a draft can be issued.");
@@ -192,7 +193,8 @@ public class OrderController {
     authHeader.requireValidToken(authorizationHeader);
     if (request != null && request.bankRow() != null) {
       if (request.paidAmount() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Explicit bank payment amount is required.");
-      bankImport.reserve(request.bankRow(), request.paymentDate(), request.paidAmount());
+      bankImport.reserve(request.bankRow(), request.paymentDate(),
+          RequestMoney.minor(request.paidAmount(), "Paid amount"));
     }
     orderRepository.lockById(id);
     Order order = orderRepository.findById(id)
@@ -218,26 +220,26 @@ public class OrderController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Payment date cannot be before invoice date.");
     }
 
-    int paidAmount = request == null || request.paidAmount() == null
-        ? order.getRemainingAmount()
-        : request.paidAmount();
+    long paidAmountMinor = request.paidAmount() == null
+        ? order.getOpenAmountMinor()
+        : RequestMoney.minor(request.paidAmount(), "Paid amount");
     String paymentReference = request.paymentReference() == null ? "" : request.paymentReference().trim();
     validatePaymentReference(paymentReference, request.bankRow() == null);
 
-    if (paidAmount <= 0) {
+    if (paidAmountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount must be greater than zero.");
     }
 
-    if (paidAmount > order.getRemainingAmount()) {
+    if (paidAmountMinor > order.getOpenAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Paid amount cannot be greater than remaining amount.");
     }
 
-    if (order.hasPayment(paymentDate, paidAmount, paymentReference)) {
+    if (order.hasPaymentMinor(paymentDate, paidAmountMinor, paymentReference)) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "This payment is already registered on the invoice.");
     }
 
-    var bankEntry = accountingService.createPaymentEntries(order, paymentDate, paidAmount);
-    order.registerPayment(paymentDate, paidAmount, paymentReference);
+    var bankEntry = accountingService.createPaymentEntriesMinor(order, paymentDate, paidAmountMinor);
+    order.registerPaymentMinor(paymentDate, paidAmountMinor, paymentReference);
     Order savedOrder;
     try {
       savedOrder = orderRepository.saveAndFlush(order);
@@ -248,7 +250,7 @@ public class OrderController {
           exception
       );
     }
-    auditService.record("payment", "invoice", savedOrder.getId(), "payment_registered", savedOrder.getInvoiceNumber(), "Invoice payment registered", paidAmount, authorizationHeader);
+    auditService.record("payment", "invoice", savedOrder.getId(), "payment_registered", savedOrder.getInvoiceNumber(), "Invoice payment registered" + RequestMoney.exactNote(paidAmountMinor), RequestMoney.auditKronor(paidAmountMinor), authorizationHeader);
     if (request != null && request.bankRow() != null) {
       bankImport.record(request.bankRow(), "invoice_payment", "Invoice " + savedOrder.getId(), bankEntry, authorizationHeader);
     }
@@ -292,7 +294,7 @@ public class OrderController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only credited invoices can be refunded.");
     }
 
-    if (order.getRefundableAmount() <= 0) {
+    if (order.getRefundableAmountMinor() <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invoice has no refundable amount left.");
     }
 
@@ -304,23 +306,23 @@ public class OrderController {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund date cannot be before invoice date.");
     }
 
-    int refundAmount = request == null || request.refundAmount() == null
-        ? order.getRefundableAmount()
-        : request.refundAmount();
-    String refundReference = request == null ? null : request.refundReference();
+    long refundAmountMinor = request.refundAmount() == null
+        ? order.getRefundableAmountMinor()
+        : RequestMoney.minor(request.refundAmount(), "Refund amount");
+    String refundReference = request.refundReference();
 
-    if (refundAmount <= 0) {
+    if (refundAmountMinor <= 0L) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund amount must be greater than zero.");
     }
 
-    if (refundAmount > order.getRefundableAmount()) {
+    if (refundAmountMinor > order.getRefundableAmountMinor()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Refund amount cannot be greater than refundable amount.");
     }
 
-    accountingService.createRefundEntries(order, refundDate, refundAmount);
-    order.registerRefund(refundDate, refundAmount, refundReference);
+    accountingService.createRefundEntriesMinor(order, refundDate, refundAmountMinor);
+    order.registerRefundMinor(refundDate, refundAmountMinor, refundReference);
     Order savedOrder = orderRepository.save(order);
-    auditService.record("refund", "invoice", savedOrder.getId(), "refund_registered", savedOrder.getInvoiceNumber(), "Customer refund registered", refundAmount, authorizationHeader);
+    auditService.record("refund", "invoice", savedOrder.getId(), "refund_registered", savedOrder.getInvoiceNumber(), "Customer refund registered" + RequestMoney.exactNote(refundAmountMinor), RequestMoney.auditKronor(refundAmountMinor), authorizationHeader);
     return savedOrder;
   }
 
@@ -374,7 +376,7 @@ public class OrderController {
     preparedOrder.addReminderHistory("INVOICE_EMAIL", "SENT", preparedOrder.getCustomer() == null ? null : preparedOrder.getCustomer().getEmail());
     Order savedOrder = orderRepository.saveAndFlush(preparedOrder);
     auditService.record("invoice", "invoice", savedOrder.getId(), "email_sent", savedOrder.getInvoiceNumber(), "Invoice email sent",
-        accountingWholeKrona(savedOrder.getTotalAmountMinor(), savedOrder.getTotalAmount(), "fakturans totalbelopp"), authorizationHeader);
+        RequestMoney.auditKronor(savedOrder.totalAmountMinorValue()), authorizationHeader);
     return savedOrder;
   }
 
@@ -411,7 +413,7 @@ public class OrderController {
     invoiceReminderEmailService.sendReminder(order);
     order.addReminder("EMAIL", "SENT", order.getCustomer() == null ? null : order.getCustomer().getEmail());
     Order savedOrder = orderRepository.saveAndFlush(order);
-    auditService.record("reminder", "invoice", savedOrder.getId(), "reminder_email_sent", savedOrder.getInvoiceNumber(), "Invoice reminder email sent", savedOrder.getRemainingAmount(), authorizationHeader);
+    auditService.record("reminder", "invoice", savedOrder.getId(), "reminder_email_sent", savedOrder.getInvoiceNumber(), "Invoice reminder email sent" + RequestMoney.exactNote(savedOrder.getOpenAmountMinor()), RequestMoney.auditKronor(savedOrder.getOpenAmountMinor()), authorizationHeader);
     return savedOrder;
   }
 
@@ -437,7 +439,7 @@ public class OrderController {
       accountingService.requireUnlockedAccountingDate(order.getInvoiceDate());
     }
 
-    int accountingTotal = accountingWholeKrona(order.getTotalAmountMinor(), order.getTotalAmount(), "fakturans totalbelopp");
+    int accountingTotal = RequestMoney.auditKronor(order.totalAmountMinorValue());
     accountingService.deleteEntriesForInvoice(order);
     auditService.record("invoice", "invoice", order.getId(), "draft_deleted", order.getInvoiceNumber(), "Draft invoice deleted", accountingTotal, authorizationHeader);
     orderRepository.delete(order);
@@ -468,18 +470,14 @@ public class OrderController {
 
     accountingService.requireUnlockedAccountingDate(LocalDate.now());
 
-    int creditNet = -Math.abs(accountingWholeKrona(original.getNetAmountMinor(), original.getNetAmount(), "kreditfakturans nettobelopp"));
-    int creditVat = -Math.abs(accountingWholeKrona(original.getVatAmountMinor(), original.getVatAmount(), "kreditfakturans momsbelopp"));
-    int creditTotal = -Math.abs(accountingWholeKrona(original.getTotalAmountMinor(), original.getTotalAmount(), "kreditfakturans totalbelopp"));
+    long creditNetMinor = -Math.abs(original.netAmountMinorValue());
+    long creditVatMinor = -Math.abs(original.vatAmountMinorValue());
+    long creditTotalMinor = -Math.abs(original.totalAmountMinorValue());
 
     Order creditInvoice = Order.draftFromInvoiceSnapshot(original, Instant.now());
     creditInvoice.setCreditInvoice(true);
     creditInvoice.setCreditedInvoiceId(original.getId());
-    creditInvoice.setAmounts(
-        creditNet,
-        creditVat,
-        creditTotal
-    );
+    creditInvoice.setAmountsMinor(creditNetMinor, creditVatMinor, creditTotalMinor);
     creditInvoice.setStatus("SENT");
 
     Order savedCreditInvoice = orderRepository.save(creditInvoice);
@@ -495,29 +493,11 @@ public class OrderController {
     orderRepository.save(original);
     accountingService.createCreditInvoiceEntries(savedCreditInvoice);
     invoiceOriginals.archiveAtIssuance(savedCreditInvoice);
-    auditService.record("invoice", "invoice", savedCreditInvoice.getId(), "credited", savedCreditInvoice.getInvoiceNumber(), "Credit invoice created for " + original.getInvoiceNumber(),
-        Math.abs(creditTotal), authorizationHeader);
+    auditService.record("invoice", "invoice", savedCreditInvoice.getId(), "credited", savedCreditInvoice.getInvoiceNumber(), "Credit invoice created for " + original.getInvoiceNumber()
+            + RequestMoney.exactNote(Math.abs(creditTotalMinor)),
+        RequestMoney.auditKronor(Math.abs(creditTotalMinor)), authorizationHeader);
 
     return savedCreditInvoice;
   }
 
-  private int accountingWholeKrona(Long amountMinor, int legacyAmount, String field) {
-    long valueMinor;
-    try {
-      valueMinor = amountMinor == null ? Math.multiplyExact((long) legacyAmount, 100L) : amountMinor;
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bokföringsspåret innehåller ett belopp utanför stödd gräns i " + field + ". Åtgärden har stoppats.", exception);
-    }
-    if (valueMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bokföringsspåret innehåller ören i " + field + " som den nuvarande kronrepresentationen inte kan representera. Åtgärden har stoppats.");
-    }
-    try {
-      return Math.toIntExact(valueMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bokföringsspåret innehåller ett belopp utanför stödd gräns i " + field + ". Åtgärden har stoppats.", exception);
-    }
-  }
 }

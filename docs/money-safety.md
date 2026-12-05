@@ -71,11 +71,13 @@ Backendstatus visar dessutom cutover-bevisen som en separat fail-closed grind:
 antal sammanhangande UTC-dygn med felfria helkontroller av sju, om en verifierad backup/restore
 repetition finns och om API-/bokforingsfloden ar minor-unit-auktoritativa. Dessa
 tre signaler maste alla vara uppfyllda innan `readyForAuthoritativeCutover` kan
-bli sant. API-auktoritet kan inte aktiveras med en miljo-flagga. Koden rapporterar
-fortsatt `apiMinorUnitAuthoritative=false` tills samtliga skrivvagar,
-API-kontrakt, rapporter, importer, betalningar, moms och exporter faktiskt har
-migrerats och tester bevisar det. En gron skuggkontroll kan inte ensam marka
-cutover som klar.
+bli sant. API-auktoritet kan inte aktiveras med en miljo-flagga. Sedan
+2026-12-05 rapporterar koden `apiMinorUnitAuthoritative=true`: samtliga
+skrivvagar, API-kontrakt, rapporter, importer, betalningar, moms och exporter
+ar migrerade och tester bevisar det (se [oremigreringen](ore-migrering-plan.md)).
+Det ar en konstant i koden, inte en installning. En gron skuggkontroll kan inte
+ensam marka cutover som klar; sju felfria dygn och en verifierad restore i
+produktion kravs fortfarande.
 
 Varje kontrollkorning far ett eget `run_id`. Avvikelser i
 `money_migration_issues` ar append-only sa att nya avvikelser kan skiljas fran
@@ -316,11 +318,11 @@ Datumkontroll: kundbetalningar, återbetalningar, kostnader och leverantörshän
    och [belopp i momsdeklarationen](https://www4.skatteverket.se/rattsligvagledning/edition/2025.5/410881.html).
    Databas, API, fakturor, kvitton, moms, importer, Stripe,
    aterbetalningar och exporter maste behalla samma exakta belopp hela vagen.
-Kundfakturans centrala berakning avrundar inte langre moms till hela kronor. Om
-exakt moms innehaller oren som den nuvarande kronbaserade faktura- och
-bokforingsmodellen inte kan bevara stoppas fakturan fore sparning och utskick
-med ett tydligt fel. Det ar sakrare an att skapa en faktura med fel total, men
-det ar fortfarande inte en losning for verkliga underlag med oren.
+Kundfakturans moms raknas i oren och avrundas en gang per faktura till hela
+oren (halva uppat). Fakturor, betalningar, krediter, aterbetalningar, export,
+PDF, e-post, kundreskontra och Stripe behaller beloppet exakt i oren (2026-12-05,
+se [oremigreringen](ore-migrering-plan.md), steg 4 kundfakturor). Avrundningsregeln
+ska bekraftas av redovisningskonsult.
 2. **Bredare beloppsmodell:** skydden ovan stoppar for stora rapportsummor, men
    utokar inte rapporternas kapacitet eller ger ore-stod. Frontendens egna analyser
    och ovriga beloppsfloden maste granskas separat. Historisk reskontra och
@@ -527,6 +529,44 @@ overskrivning. Spara underlag och backup, utred ursprungsbeloppet och
 genomfor en granskat versionssatt migrering. Detta ar en ytterligare
 NO-GO-kontroll, inte en fullstandig ore-migrering eller ett produktionsgodkannande.
 
+## Journalen i numeric(19,2) (2026-12-04)
+
+Steg 2 i [oremigreringen](ore-migrering-plan.md) gor `journal_entries.debit`
+och `credit` till `numeric(19,2)`. For journalen galler darfor inte langre
+kravet pa hela kronor i `legacy:whole-krona`; oren ar exakta dar. Kravet att
+kronkolumnen och oreskuggan ar exakt lika (`MINOR_MISMATCH`,
+`ROUNDING_REQUIRED`) galler som tidigare. Den nya kontrollen
+`schema:journal_entries.numeric` stoppar uppstart om kolumnerna inte har
+precis den typen, och en kontrollpunkt fran fore migreringen
+(`journal-entry-numeric-v1`) ateranvands inte. Ovriga 30 beloppskolumner
+kraver fortfarande hela kronor.
+
+## Bokforingsfloden i oren och oresutjamning i momsen (2026-12-05)
+
+Steg 3 i [oremigreringen](ore-migrering-plan.md): alla bokforingsfloden i
+`AccountingService` skapar journalrader i `long` oren. Varje avrundning sker en
+gang, i `money/OreMath`, halva uppat: kontantmetodens momsandel, Stripes
+delning av totalbelopp i netto och moms, och momsdeklarationens rutor i hela
+kronor. Skillnaden mellan exakt moms och deklarerad moms bokas i
+momsavrakningen pa konto 3740 Oresutjamning, sa att momskontona nollas exakt
+och verifikatet balanserar i oren. Kontot och avrundningsregeln for
+deklarationen ska bekraftas av redovisningskonsult fore produktion.
+
+Manuella verifikat, flerradiga verifikat och ingaende balans tar emot hogst
+tva decimaler; fler decimaler avvisas med 400 och avrundas aldrig. Rattelser,
+makuleringar och arsbokslut kopierar oren exakt.
+
+## Kostnader lagras i oren (2026-12-05)
+
+Steg 4 i [oremigreringen](ore-migrering-plan.md) borjar med kostnaderna:
+`expenses.net_amount`, `vat_amount` och `total_amount` ar `numeric(19,2)`
+(`expense-numeric-v1`). Databasvakten `guard_decimal_money_integrity` tillater
+tva decimaler men kraver att oreskuggan ar exakt beloppet * 100; verifieraren
+kontrollerar typen (`schema:expenses.numeric`). `POST /expenses` nekar fler an
+tva decimaler med 400. Bankimporten har kvar hela kronor, sa en kostnad med
+oren kan inte kopplas till en bankrad. Ovriga affarsdokument ar fortfarande
+hela kronor.
+
 ## Fakturakalla och omstart (2026-10-12)
 
 Produktpriser och kundfakturor normaliseras och backfylls nu bara fore den
@@ -584,3 +624,28 @@ Kontrollerna ar lasande. De rattar aldrig historiska rader och ersatter inte
 databasskydd vid varje ny bokning. Utred avvikelser mot originalunderlag
 och skapa nya rattelser enligt ordinarie process. Produktionssparren for
 auktoritativa oren och kravet pa verkligt restore-bevis kvarstar.
+
+## Leverantorsfakturor lagras i oren (2026-12-05)
+
+`supplier_invoices` (total, moms, netto, betalt) och
+`supplier_invoice_payments.amount` ar `numeric(19,2)` med exakta oreskuggor
+(`supplier-numeric-v1`). API och formular tar hogst tva decimaler; fler
+decimaler nekas med 400. Leverantorsreskontran, reskontrakontrollen
+1510/2440 och periodlasningens leverantorsskulder raknar i oren. En
+leverantorsfaktura dar oreskugga och kronbelopp inte stammer stoppas med 409.
+Se [oremigreringen](ore-migrering-plan.md).
+
+## Bankrader och bankavstamning i oren (2026-12-05)
+
+`bank_reconciliation_entries.amount` ar `numeric(19,2)` med exakt oreskugga
+(`bank-numeric-v1`). Bankimportens CSV behaller oren, bankavstamningen och
+periodlasningens bankkontroll raknar i oren och redovisar exakta kronor. En
+bankrad dar skugga och belopp motsager varandra stoppas med 409. Kostnader
+fran bankrader delas i netto och moms bara nar delningen ar exakt pa oret.
+Kundbetalningar med oren nekas tills kundfakturorna lagras i oren.
+
+## Kortkop lagras i oren (2026-12-05)
+
+`card_purchases` ar `numeric(19,2)` med exakta oreskuggor (`card-numeric-v1`).
+API och formular tar hogst tva decimaler; bokforingen som kostnad ar exakt i
+oren. Ett kortkop dar skugga och belopp motsager varandra stoppas med 409.

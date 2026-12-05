@@ -84,9 +84,9 @@ public class BankReconciliationController {
     csv.append("Bankrader,").append(report.bankRowCount()).append("\n");
     csv.append("Bokade bankrader,").append(report.bookedBankRowCount()).append("\n");
     csv.append("Hoppade bankrader,").append(report.skippedBankRowCount()).append("\n");
-    csv.append("Bokfort saldo/movement 1930,").append(report.ledgerMovement()).append("\n");
-    csv.append("Avstamd bankmovement,").append(report.reconciledMovement()).append("\n");
-    csv.append("Differens,").append(report.difference()).append("\n");
+    csv.append("Bokfort saldo/movement 1930,").append(se.cloudshop.money.ReportMoney.text(report.ledgerMovement())).append("\n");
+    csv.append("Avstamd bankmovement,").append(se.cloudshop.money.ReportMoney.text(report.reconciledMovement())).append("\n");
+    csv.append("Differens,").append(se.cloudshop.money.ReportMoney.text(report.difference())).append("\n");
     csv.append("Kritiska,").append(report.criticalIssueCount()).append("\n");
     csv.append("Varningar,").append(report.warningIssueCount()).append("\n");
     csv.append("\n");
@@ -96,7 +96,7 @@ public class BankReconciliationController {
       csv.append(escape(issue.issueType())).append(",");
       csv.append(escape(issue.date() == null ? "" : issue.date().toString())).append(",");
       csv.append(escape(issue.reference())).append(",");
-      csv.append(issue.amount()).append(",");
+      csv.append(se.cloudshop.money.ReportMoney.text(issue.amount())).append(",");
       csv.append(escape(issue.message())).append("\n");
     }
 
@@ -106,7 +106,7 @@ public class BankReconciliationController {
         periodLabel(from, to),
         "bank_reconciliation_exported",
         periodLabel(from, to),
-        "Bank reconciliation exported. Difference: " + report.difference()
+        "Bank reconciliation exported. Difference: " + se.cloudshop.money.ReportMoney.text(report.difference())
             + ". Critical: " + report.criticalIssueCount()
             + ". Warnings: " + report.warningIssueCount() + ".",
         report.issues().size(),

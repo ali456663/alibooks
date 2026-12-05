@@ -11,6 +11,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 
@@ -27,7 +28,8 @@ public class InvoicePayment {
   private Order invoice;
 
   private LocalDate paymentDate;
-  private int amount;
+  @Column(name = "amount", precision = 19, scale = 2)
+  private BigDecimal amount;
   @Column(name = "amount_minor")
   private Long amountMinor;
   @Column(name = "currency_code", nullable = false, length = 3)
@@ -38,11 +40,15 @@ public class InvoicePayment {
   public InvoicePayment() {
   }
 
-  public InvoicePayment(Order invoice, LocalDate paymentDate, int amount, String reference) {
+  static InvoicePayment ofMinor(Order invoice, LocalDate paymentDate, long amountMinor, String reference) {
+    return new InvoicePayment(invoice, paymentDate, amountMinor, reference, true);
+  }
+
+  private InvoicePayment(Order invoice, LocalDate paymentDate, long amountMinor, String reference, boolean minor) {
     this.invoice = invoice;
     this.paymentDate = paymentDate;
-    this.amount = amount;
-    this.amountMinor = toMinorUnits(amount);
+    this.amountMinor = amountMinor;
+    this.amount = BigDecimal.valueOf(amountMinor, 2);
     this.reference = reference;
     this.createdAt = Instant.now();
   }
@@ -55,7 +61,7 @@ public class InvoicePayment {
     return paymentDate;
   }
 
-  public int getAmount() {
+  public BigDecimal getAmount() {
     return amount;
   }
 
@@ -81,15 +87,19 @@ public class InvoicePayment {
     return createdAt;
   }
 
-  private static long toMinorUnits(int amount) {
-    return Math.multiplyExact((long) amount, 100L);
+  private static long toMinorUnits(BigDecimal amount) {
+    try {
+      return amount.movePointRight(2).longValueExact();
+    } catch (ArithmeticException exception) {
+      return Long.MIN_VALUE;
+    }
   }
 
   @PostLoad
   @PrePersist
   @PreUpdate
   void validateMinorUnitShadow() {
-    if (amountMinor == null || amountMinor.longValue() != toMinorUnits(amount) || !"SEK".equals(currencyCode)) {
+    if (amountMinor == null || amount == null || amountMinor.longValue() != toMinorUnits(amount) || !"SEK".equals(currencyCode)) {
       throw new IllegalStateException("Invoice payment minor units or currency do not match the payment amount.");
     }
   }

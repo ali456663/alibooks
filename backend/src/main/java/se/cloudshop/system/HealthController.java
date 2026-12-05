@@ -201,12 +201,15 @@ public class HealthController {
         "jwtStrong", jwtIsConfigured() && jwtSecret.length() >= 32,
         "jwtExpirationMinutes", jwtExpirationMinutes
     ));
+    Map<String, Object> migration = moneyMigrationVerifier.status();
     status.put("moneyModel", Map.of(
         "currency", "SEK",
-        "unit", "whole-krona",
-        "supportsMinorUnits", false,
-        "productionBookkeepingReady", false,
-        "migration", moneyMigrationVerifier.status()
+        "unit", "ore",
+        // The code books exact ore since 2026-12-05. Live bookkeeping additionally needs the
+        // production evidence (seven clean days and a verified restore), so it stays fail-closed.
+        "supportsMinorUnits", true,
+        "productionBookkeepingReady", Boolean.TRUE.equals(migration.get("readyForAuthoritativeCutover")),
+        "migration", migration
     ));
     status.put("auth", Map.of(
         "loginAttemptLockEnabled", authMaxFailedLoginAttempts > 0 && authLoginLockMinutes > 0,

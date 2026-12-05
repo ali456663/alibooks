@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import se.cloudshop.money.RequestMoney;
 import se.cloudshop.accounting.AccountingService;
 import se.cloudshop.accounting.JournalEntry;
 import se.cloudshop.audit.AuditService;
@@ -17,15 +18,19 @@ public class BankImportBookingService {
   private final AccountingService accounting;
   private final AuditService audit;
 
+  // Same ceiling as before (Integer.MAX_VALUE kronor), now counted in ore.
+  private static final long MAX_AMOUNT_MINOR = Integer.MAX_VALUE * 100L;
+
   public BankImportBookingService(BankReconciliationEntryRepository rows, AccountingService accounting, AuditService audit) {
     this.rows = rows;
     this.accounting = accounting;
     this.audit = audit;
   }
 
-  public void reserve(BankImportRow row, LocalDate date, long amount) {
+  /** amountMinor is the booking's signed amount in ore; the bank row must hold exactly the same. */
+  public void reserve(BankImportRow row, LocalDate date, long amountMinor) {
     validate(row);
-    if (!row.date().equals(date) || row.amount() != amount) {
+    if (!row.date().equals(date) || row.amountMinor() != amountMinor) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bank date and full amount must match the booking.");
     }
     // Hold through accounting, history and audit commit. Colliding hashes only serialize extra work.
@@ -40,9 +45,10 @@ public class BankImportBookingService {
   }
 
   public BankReconciliationEntry skip(BankImportRow row, String authorization) {
-    reserve(row, row == null ? null : row.date(), row == null ? 0 : row.amount());
+    validate(row);
+    reserve(row, row.date(), row.amountMinor());
     accounting.requireUnlockedAccountingDate(row.date());
-    return save(row, row.amount() < 0 ? "outgoing" : "incoming", "skipped", "Skipped", null, authorization);
+    return save(row, row.amountMinor() < 0 ? "outgoing" : "incoming", "skipped", "Skipped", null, authorization);
   }
 
   public long removeSkipped(String bankRowId) {
@@ -62,30 +68,18 @@ public class BankImportBookingService {
     if ("booked".equals(status)) entry.linkJournalEntry(journalEntry);
     BankReconciliationEntry saved = rows.save(entry);
     audit.record("bank", "bank_reconciliation_entry", saved.getId(), "bank_reconciliation_entry_created",
-        saved.getBankRowId(), "Bank reconciliation entry created.", wholeKrona(saved), authorization);
+        saved.getBankRowId(), "Bank reconciliation entry created." + RequestMoney.exactNote(saved.getAmountMinorValue()),
+        RequestMoney.auditKronor(saved.getAmountMinorValue()), authorization);
     return saved;
   }
 
-  private int wholeKrona(BankReconciliationEntry entry) {
-    long amountMinor = entry.getAmountMinorValue();
-    if (amountMinor % 100L != 0L) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankradens auditbelopp innehaller oren och kan inte sparas som hela kronor.");
-    }
-    try {
-      return Math.toIntExact(amountMinor / 100L);
-    } catch (ArithmeticException exception) {
-      throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
-          "Bankradens auditbelopp ligger utanfor stodet for hela kronor.", exception);
-    }
-  }
-
   private void validate(BankImportRow row) {
-    if (row == null || row.date() == null || row.amount() == 0 || row.amount() == Integer.MIN_VALUE
+    if (row == null || row.date() == null || row.amount() == null || row.amountMinor() == 0
+        || Math.abs(row.amountMinor()) > MAX_AMOUNT_MINOR
         || row.bankRowId() == null || !row.bankRowId().matches("[A-Za-z0-9_-]{1,120}")
         || (row.description() != null && row.description().length() > 255)
         || (row.reference() != null && row.reference().length() > 255)) {
-      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Valid bank row id, date, whole-SEK amount and bounded text are required.");
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Valid bank row id, date, nonzero SEK amount with at most two decimals and bounded text are required.");
     }
   }
 }
